@@ -1,0 +1,451 @@
+import { getRandomBytes } from 'expo-crypto';
+import { toByteArray } from 'base64-js';
+import * as FileSystem from 'expo-file-system/legacy';
+import {
+  ApprovalDecision,
+  ApprovalRequest,
+  CaptureDraft,
+  ChatMessage,
+  NodeProfile,
+  REMOTE_PROTOCOL_VERSION,
+  RemoteArtifact,
+  RunEventSummary,
+  RunSummary,
+  SavedWorkflow,
+  SessionSummary,
+} from '../domain/types';
+import { bytesToUrlSafeBase64, sha256Hex, signCanonicalRequest } from './crypto';
+import { HttpResponse, PinnedHttpClient } from './http';
+import { NodeTransport, PairingResult, RemoteFeatureUnavailableError } from './transport';
+import { parsePairAcceptResponse, parsePairingInvitation } from './validation';
+
+type JsonObject = Record<string, unknown>;
+
+export class RemoteApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RemoteApiError';
+  }
+}
+
+function asObject(value: unknown): JsonObject {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as JsonObject)
+    : {};
+}
+
+function errorMessage(response: HttpResponse): string {
+  const body = asObject(response.body);
+  return typeof body.error === 'string'
+    ? body.error
+    : typeof body.message === 'string'
+      ? body.message
+      : `Remote node returned HTTP ${response.status}.`;
+}
+
+function remoteStatus(value: unknown): RunSummary['status'] {
+  switch (value) {
+    case 'queued':
+    case 'running':
+      return value;
+    case 'waiting_approval':
+    case 'waiting_for_permission':
+    case 'waitingforpermission':
+      return 'waiting_approval';
+    case 'paused':
+    case 'cancelling':
+      return value;
+    case 'completed':
+    case 'succeeded':
+      return 'completed';
+    case 'failed':
+    case 'cancelled':
+      return value;
+    case 'needs_reconciliation':
+    case 'needsreconciliation':
+      return 'needs_reconciliation';
+    default:
+      return 'failed';
+  }
+}
+
+function runFromJson(value: unknown): RunSummary {
+  const item = asObject(value);
+  return {
+    runId: String(item.run_id ?? ''),
+    status: remoteStatus(item.status),
+    kind: String(item.kind ?? 'task'),
+    createdAtMs: Number(item.created_at_ms ?? Date.now()),
+    updatedAtMs: Number(item.updated_at_ms ?? Date.now()),
+    ...(typeof item.workspace_id === 'string' ? { workspaceId: item.workspace_id } : {}),
+    ...(typeof item.model_label === 'string' ? { modelLabel: item.model_label } : {}),
+    pendingApprovalCount: Number(item.pending_approval_count ?? 0),
+  };
+}
+
+export async function acceptRemoteInvitation(
+  rawInvitation: string,
+  alias: string,
+  deviceName: string,
+  client: PinnedHttpClient,
+  allowUnpinnedDevelopmentTransport: boolean,
+): Promise<PairingResult> {
+  const invitation = parsePairingInvitation(rawInvitation);
+  const response = await client.request({
+    method: 'POST',
+    url: `${invitation.runner_url}/v1/remote/pairings/accept`,
+    expectedCertificateSha256: invitation.server_certificate_sha256,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      protocol_version: REMOTE_PROTOCOL_VERSION,
+      pairing_id: invitation.pairing_id,
+      pairing_token: invitation.pairing_token,
+      device_name: deviceName,
+    }),
+  });
+  if (!response.ok) {
+    throw new RemoteApiError(response.status, errorMessage(response));
+  }
+  const accepted = parsePairAcceptResponse(response.body, invitation);
+  const profile: NodeProfile = {
+    mode: 'remote',
+    alias,
+    runnerId: accepted.runner_id,
+    runnerUrl: invitation.runner_url,
+    deviceId: accepted.device_id,
+    certificateSha256: invitation.server_certificate_sha256,
+    certificatePem: invitation.server_certificate_pem,
+    secretGeneration: accepted.secret_generation,
+    // The accept response is authoritative because a node may down-scope an
+    // invitation. Never retain a capability the node declined at pairing.
+    capabilities: [...accepted.capabilities],
+    scopes: accepted.scopes,
+    nextSequence: 1,
+    pairedAtMs: Date.now(),
+    notificationPreference: 'local',
+    allowUnpinnedDevelopmentTransport,
+  };
+  return { invitation, accepted, profile };
+}
+
+export class RemoteNodeTransport implements NodeTransport {
+  readonly mode = 'remote' as const;
+
+  constructor(
+    private readonly profile: NodeProfile,
+    private readonly deviceSecret: string,
+    private readonly client: PinnedHttpClient,
+    private readonly sequenceChanged: (nextSequence: number) => void = () => undefined,
+  ) {}
+
+  private async call(
+    method: 'GET' | 'POST' | 'DELETE',
+    pathAndQuery: string,
+    payload?: JsonObject,
+  ): Promise<unknown> {
+    if (!pathAndQuery.startsWith('/v1/remote/') || /[\r\n]/.test(pathAndQuery)) {
+      throw new Error('Remote path is outside the versioned API.');
+    }
+    const body = payload ? JSON.stringify(payload) : '';
+    const sequence = this.profile.nextSequence;
+    this.profile.nextSequence += 1;
+    this.sequenceChanged(this.profile.nextSequence);
+    const timestampMs = Date.now();
+    const nonce = bytesToUrlSafeBase64(getRandomBytes(18));
+    const commandId = `cmd-${bytesToUrlSafeBase64(getRandomBytes(18))}`;
+    const signature = signCanonicalRequest(
+      this.deviceSecret,
+      {
+        deviceId: this.profile.deviceId,
+        secretGeneration: this.profile.secretGeneration,
+        sequence,
+        timestampMs,
+        nonce,
+      },
+      method,
+      pathAndQuery,
+      body,
+    );
+    const request = {
+      method,
+      url: `${this.profile.runnerUrl}${pathAndQuery}`,
+      expectedCertificateSha256: this.profile.certificateSha256,
+      headers: {
+        'content-type': 'application/json',
+        'x-little-monkey-device': this.profile.deviceId,
+        'x-little-monkey-key-generation': this.profile.secretGeneration.toString(),
+        'x-little-monkey-sequence': sequence.toString(),
+        'x-little-monkey-timestamp-ms': timestampMs.toString(),
+        'x-little-monkey-nonce': nonce,
+        'x-little-monkey-command': commandId,
+        'x-little-monkey-signature': signature,
+      },
+      ...(body ? { body } : {}),
+    } as const;
+
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const response = await this.client.request(request);
+        if (!response.ok) {
+          if (response.status === 404 || response.status === 501) {
+            throw new RemoteFeatureUnavailableError(pathAndQuery);
+          }
+          throw new RemoteApiError(response.status, errorMessage(response));
+        }
+        return response.body;
+      } catch (error) {
+        if (error instanceof RemoteApiError || error instanceof RemoteFeatureUnavailableError) {
+          throw error;
+        }
+        lastError = error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Remote node is unreachable.');
+  }
+
+  async checkHealth(): Promise<boolean> {
+    try {
+      await this.call('GET', '/v1/remote/runs');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async listSessions(): Promise<SessionSummary[]> {
+    const data = asObject(await this.call('GET', '/v1/remote/mobile/sessions'));
+    return Array.isArray(data.sessions)
+      ? data.sessions.map((value) => {
+          const item = asObject(value);
+          return {
+            id: String(item.id ?? ''),
+            title: String(item.title ?? 'Untitled session'),
+            modelLabel: String(item.model_label ?? 'Node default'),
+            updatedAtMs: Number(item.updated_at_ms ?? 0),
+            unreadCount: Number(item.unread_count ?? 0),
+          };
+        })
+      : [];
+  }
+
+  async listMessages(sessionId: string): Promise<ChatMessage[]> {
+    const data = asObject(
+      await this.call('GET', `/v1/remote/mobile/sessions/${encodeURIComponent(sessionId)}/messages`),
+    );
+    return Array.isArray(data.messages)
+      ? data.messages.map((value) => {
+          const item = asObject(value);
+          const role = item.role === 'assistant' || item.role === 'system' ? item.role : 'user';
+          return {
+            id: String(item.id ?? ''),
+            sessionId,
+            role,
+            text: String(item.text ?? ''),
+            createdAtMs: Number(item.created_at_ms ?? 0),
+            delivery: 'sent',
+          };
+        })
+      : [];
+  }
+
+  async sendMessage(sessionId: string, text: string): Promise<ChatMessage> {
+    const data = asObject(
+      await this.call(
+        'POST',
+        `/v1/remote/mobile/sessions/${encodeURIComponent(sessionId)}/messages`,
+        { text },
+      ),
+    );
+    const message = asObject(data.message);
+    return {
+      id: String(message.id ?? `remote-${Date.now()}`),
+      sessionId,
+      role: 'user',
+      text,
+      createdAtMs: Number(message.created_at_ms ?? Date.now()),
+      delivery: 'sent',
+    };
+  }
+
+  async listRuns(): Promise<RunSummary[]> {
+    const data = asObject(await this.call('GET', '/v1/remote/runs'));
+    return Array.isArray(data.runs) ? data.runs.map(runFromJson) : [];
+  }
+
+  async listRunEvents(runId: string): Promise<RunEventSummary[]> {
+    const data = asObject(
+      await this.call(
+        'GET',
+        `/v1/remote/runs/${encodeURIComponent(runId)}/events?after=0&limit=1000`,
+      ),
+    );
+    return Array.isArray(data.events)
+      ? data.events.map((value): RunEventSummary => {
+          const event = asObject(value);
+          const envelope = asObject(event.event);
+          return {
+            runId,
+            sequence: Number(event.sequence ?? 0),
+            occurredAtMs: Number(event.occurred_at_ms ?? 0),
+            type: String(envelope.type ?? 'unknown'),
+            payload: asObject(envelope.payload),
+          };
+        })
+      : [];
+  }
+
+  async fetchArtifact(runId: string, artifactId: string): Promise<RemoteArtifact> {
+    const value = asObject(
+      await this.call(
+        'GET',
+        `/v1/remote/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      ),
+    );
+    const artifact: RemoteArtifact = {
+      artifactId: String(value.artifact_id ?? ''),
+      runId: String(value.run_id ?? ''),
+      name: String(value.name ?? artifactId),
+      mediaType: String(value.media_type ?? 'application/octet-stream'),
+      contentSha256: String(value.content_sha256 ?? ''),
+      sizeBytes: Number(value.size_bytes ?? 0),
+      contentBase64: String(value.content_base64 ?? ''),
+    };
+    if (artifact.artifactId !== artifactId || artifact.runId !== runId) {
+      throw new Error('Remote artifact identity does not match the requested run.');
+    }
+    if (!/^[a-f0-9]{64}$/.test(artifact.contentSha256) || artifact.contentBase64.length === 0) {
+      throw new Error('Remote artifact response is incomplete.');
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = toByteArray(artifact.contentBase64);
+    } catch {
+      throw new Error('Remote artifact content is not valid base64.');
+    }
+    if (bytes.length !== artifact.sizeBytes || sha256Hex(bytes) !== artifact.contentSha256) {
+      throw new Error('Remote artifact failed end-to-end digest verification.');
+    }
+    return artifact;
+  }
+
+  async cancelRun(runId: string): Promise<void> {
+    await this.call('POST', `/v1/remote/runs/${encodeURIComponent(runId)}/cancel`, {
+      reason: 'Cancelled from the paired mobile controller',
+    });
+  }
+
+  async engageKillSwitch(): Promise<void> {
+    await this.call('POST', '/v1/remote/kill', {});
+  }
+
+  async listApprovals(runs: RunSummary[]): Promise<ApprovalRequest[]> {
+    const approvals = await Promise.all(
+      runs
+        .filter((run) => run.pendingApprovalCount > 0)
+        .map(async (run) => {
+          const evidence = this.profile.capabilities.includes('view_events')
+            ? await this.listRunEvents(run.runId).catch(() => [] as RunEventSummary[])
+            : [];
+          const data = asObject(
+            await this.call('GET', `/v1/remote/runs/${encodeURIComponent(run.runId)}/approvals`),
+          );
+          return Array.isArray(data.approvals)
+            ? data.approvals.map((value): ApprovalRequest => {
+                const item = asObject(value);
+                const requestId = String(item.request_id ?? '');
+                const requestEvent = evidence.find(
+                  (event) => event.type === 'permission_requested' && event.payload.request_id === requestId,
+                );
+                const risk = requestEvent?.payload.risk_level;
+                return {
+                  requestId,
+                  runId: run.runId,
+                  operationSha256: String(item.operation_sha256 ?? ''),
+                  title: String(item.tool_name ?? 'Tool approval'),
+                  detail:
+                    typeof requestEvent?.payload.detail === 'string'
+                      ? requestEvent.payload.detail
+                      : `Tool call ${String(item.tool_call_id ?? 'unknown')}. Detailed event evidence was not granted to this device.`,
+                  requestedAtMs: requestEvent?.occurredAtMs ?? Number(item.expires_at_ms ?? Date.now()) - 60_000,
+                  risk: risk === 'low' || risk === 'medium' || risk === 'high' ? risk : 'high',
+                  state: 'pending',
+                };
+              })
+            : [];
+        }),
+    );
+    return approvals.flat();
+  }
+
+  async decideApproval(approval: ApprovalRequest, decision: ApprovalDecision): Promise<void> {
+    await this.call('POST', `/v1/remote/runs/${encodeURIComponent(approval.runId)}/approve`, {
+      request_id: approval.requestId,
+      operation_sha256: approval.operationSha256,
+      decision,
+    });
+  }
+
+  async listWorkflows(): Promise<SavedWorkflow[]> {
+    const data = asObject(await this.call('GET', '/v1/remote/mobile/workflows'));
+    return Array.isArray(data.workflows)
+      ? data.workflows.map((value) => {
+          const item = asObject(value);
+          return {
+            id: String(item.id ?? ''),
+            name: String(item.name ?? 'Saved workflow'),
+            summary: String(item.summary ?? ''),
+            requiredCapabilities: ['run_workflows'],
+            ...(typeof item.last_run_at_ms === 'number' ? { lastRunAtMs: item.last_run_at_ms } : {}),
+          };
+        })
+      : [];
+  }
+
+  async launchWorkflow(workflowId: string): Promise<RunSummary> {
+    const data = asObject(
+      await this.call('POST', `/v1/remote/mobile/workflows/${encodeURIComponent(workflowId)}/runs`, {}),
+    );
+    return runFromJson(data.run);
+  }
+
+  async sendCapture(capture: CaptureDraft): Promise<{ captureId: string }> {
+    let contentBase64: string | null = null;
+    let contentSha256: string | null = null;
+    if (capture.localUri) {
+      contentBase64 = await FileSystem.readAsStringAsync(capture.localUri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      let bytes: Uint8Array;
+      try {
+        bytes = toByteArray(contentBase64);
+      } catch {
+        throw new Error('Capture file could not be encoded safely.');
+      }
+      if (bytes.length > this.profile.scopes.max_artifact_bytes) {
+        throw new Error('Capture exceeds this device grant artifact budget.');
+      }
+      contentSha256 = sha256Hex(bytes);
+    }
+    const data = asObject(
+      await this.call('POST', '/v1/remote/mobile/captures', {
+        capture_id: capture.id,
+        kind: capture.kind,
+        title: capture.title,
+        text: capture.text ?? null,
+        content_base64: contentBase64,
+        content_sha256: contentSha256,
+        mime_type: capture.mimeType ?? null,
+        size_bytes: capture.sizeBytes ?? null,
+      }),
+    );
+    return { captureId: String(data.capture_id ?? capture.id) };
+  }
+
+  async revokeDevice(): Promise<void> {
+    await this.call('DELETE', '/v1/remote/mobile/devices/self');
+  }
+}

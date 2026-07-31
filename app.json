@@ -1,25 +1,75 @@
 {
   "expo": {
-    "name": "little-monkey-mobile",
+    "name": "Little Monkey",
     "slug": "little-monkey-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "scheme": "littlemonkey",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#08111F",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "app.littlemonkey.mobile",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Scan a Little Monkey pairing code or capture an image.",
+        "NSMicrophoneUsageDescription": "Record a voice note for your capture queue.",
+        "NSPhotoLibraryUsageDescription": "Choose an image for your capture queue."
+      }
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#fa4650"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "app.littlemonkey.mobile",
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO",
+        "POST_NOTIFICATIONS"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": true,
+          "faceIDPermission": "Use Face ID to unlock Little Monkey controller credentials."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Little Monkey to record voice captures.",
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Little Monkey to scan pairing codes and capture images.",
+          "microphonePermission": "Allow Little Monkey to record voice captures.",
+          "recordAudioAndroid": true,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Little Monkey to choose images for your capture queue.",
+          "cameraPermission": "Allow Little Monkey to capture images for your queue.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-document-picker",
+      "expo-notifications",
+      "expo-font",
+      "expo-asset"
+    ]
   }
 }

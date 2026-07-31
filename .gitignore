@@ -39,3 +39,8 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# build artifacts (too large for git; distribute via GitHub Releases instead)
+*.apk
+*.aab
+*.ipa
