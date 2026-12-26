@@ -1,0 +1,148 @@
+name: CodeQL
+
+# Looks for security problems in every language of the app. GitHub's default
+# setup cannot do that here: it has to build Swift and Kotlin to read them, and
+# the Xcode and Gradle projects exist only after `expo prebuild`. It has to stay
+# off, because GitHub refuses the results of this workflow while it is on.
+#
+# Ruby is left out on purpose: the only Ruby here is a podspec, which CodeQL
+# does not read, and it fails when it finds nothing.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  EXPO_NO_TELEMETRY: 1
+
+jobs:
+  scripts:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript, python]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:${{ matrix.language }}
+
+  # CodeQL reads whatever is compiled after its `init`. Both jobs below build the
+  # packages first and only then compile the module of this repository again, so
+  # that the results are about our code and not about React Native and Expo.
+  kotlin:
+    name: Analyze (java-kotlin)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Generate the Android project
+        run: npx --no-install expo prebuild --platform android --no-install
+      - name: Build the packages
+        working-directory: android
+        run: ./gradlew --no-daemon :pinned-http:compileDebugKotlin
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          queries: security-extended
+      # In the process of Gradle itself: CodeQL does not see into a compiler
+      # daemon that the build before it left running.
+      - name: Compile the pinned connection for CodeQL
+        working-directory: android
+        run: >-
+          ./gradlew --no-daemon --no-build-cache
+          -Pkotlin.compiler.execution.strategy=in-process
+          :pinned-http:compileDebugKotlin --rerun
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:java-kotlin
+
+  swift:
+    name: Analyze (swift)
+    # Expo's core needs Swift 6.2, which comes with Xcode 26.
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      LANG: en_US.UTF-8
+      BUILD: >-
+        xcodebuild build -quiet
+        -workspace LittleMonkey.xcworkspace
+        -scheme PinnedHttp
+        -configuration Debug
+        -sdk iphonesimulator
+        -destination 'generic/platform=iOS Simulator'
+        -derivedDataPath build/codeql
+        ARCHS=arm64
+        CODE_SIGNING_ALLOWED=NO
+        COMPILER_INDEX_STORE_ENABLE=NO
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Generate the iOS project
+        run: npx --no-install expo prebuild --platform ios --no-install
+      - name: Install the pods
+        working-directory: ios
+        run: pod install
+      - name: Build the packages
+        working-directory: ios
+        run: eval "$BUILD"
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: swift
+          build-mode: manual
+          queries: security-extended
+      - name: Compile the pinned connection for CodeQL
+        working-directory: ios
+        run: |
+          find build/codeql/Build/Intermediates.noindex -type d -name PinnedHttp.build -prune -exec rm -rf {} +
+          eval "$BUILD"
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:swift
