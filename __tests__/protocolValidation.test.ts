@@ -41,13 +41,10 @@ describe('remote mobile protocol boundary', () => {
       pairing_id: 'pair-one',
       pairing_token: 't'.repeat(32),
       expires_at_ms: Date.now() + 60_000,
-      scopes: {
-        actions: ['view_runs'] as const,
-        run_ids: ['run-one'],
-        workspace_ids: [],
-        max_artifact_bytes: 1024,
+      grant: {
+        scopes: { actions: ['view_runs'], run_ids: ['run-one'], workspace_ids: [], max_artifact_bytes: 1024 },
+        capabilities: ['view_runs', 'view_sessions', 'chat'],
       },
-      capabilities: ['view_runs', 'view_sessions', 'chat'] as const,
     } satisfies PairingInvitation;
     const accepted = parsePairAcceptResponse({
       protocol_version: 1,
@@ -55,7 +52,7 @@ describe('remote mobile protocol boundary', () => {
       device_id: 'device-one',
       secret_generation: 1,
       device_secret: 's'.repeat(32),
-      scopes: invitation.scopes,
+      scopes: invitation.grant.scopes,
       capabilities: ['view_runs', 'view_sessions'],
     }, invitation);
     expect(accepted.capabilities).toEqual(['view_runs', 'view_sessions']);
@@ -65,7 +62,7 @@ describe('remote mobile protocol boundary', () => {
       device_id: 'device-one',
       secret_generation: 1,
       device_secret: 's'.repeat(32),
-      scopes: invitation.scopes,
+      scopes: invitation.grant.scopes,
       capabilities: ['view_runs', 'admin'],
     }, invitation)).toThrow(/identity|scope/);
   });

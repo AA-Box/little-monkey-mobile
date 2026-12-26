@@ -26,7 +26,8 @@ import {
 } from '../domain/types';
 import { sha256Hex } from '../protocol/crypto';
 import { createDemoProfile, DemoNodeTransport } from '../protocol/demoTransport';
-import { FetchHttpClient, PinnedHttpClient } from '../protocol/http';
+import { CertificateMismatchError, PinnedHttpClient } from '../protocol/http';
+import { createHttpClient } from '../protocol/nativeHttp';
 import { acceptRemoteInvitation, RemoteNodeTransport } from '../protocol/remoteTransport';
 import { DeviceRevokedError, NodeTransport, RemoteFeatureUnavailableError } from '../protocol/transport';
 import {
@@ -72,7 +73,7 @@ type HttpClientFactory = (allowUnpinnedDevelopmentTransport: boolean) => PinnedH
 interface AppActions {
   pairDemo(): Promise<void>;
   pairRemote(input: {
-    invitationJson: string;
+    pairingCode: string;
     alias: string;
     deviceName: string;
     allowUnpinnedDevelopmentTransport: boolean;
@@ -128,7 +129,7 @@ function prependAudit(receipt: AuditReceipt, current: AuditReceipt[]): AuditRece
 
 export function AppProvider({
   children,
-  httpClientFactory = (allow) => new FetchHttpClient(allow),
+  httpClientFactory = createHttpClient,
 }: PropsWithChildren<{ httpClientFactory?: HttpClientFactory }>) {
   const [snapshot, setSnapshot] = useState(initialSnapshot);
   const [loading, setLoading] = useState(true);
@@ -230,8 +231,13 @@ export function AppProvider({
     try {
       reachable = await transport.checkHealth();
     } catch (healthError) {
-      if (!(healthError instanceof DeviceRevokedError)) throw healthError;
       if (!stillPaired()) return;
+      if (healthError instanceof CertificateMismatchError) {
+        setError(healthError.message);
+        commit((current) => goneOffline(current, healthError.message));
+        return;
+      }
+      if (!(healthError instanceof DeviceRevokedError)) throw healthError;
       await offlineCache.wipe();
       commit((current) => afterRevocation(current, healthError.message));
       return;
@@ -402,7 +408,7 @@ export function AppProvider({
 
   const pairRemote = useCallback(
     async (input: {
-      invitationJson: string;
+      pairingCode: string;
       alias: string;
       deviceName: string;
       allowUnpinnedDevelopmentTransport: boolean;
@@ -410,7 +416,7 @@ export function AppProvider({
       setError(null);
       const client = httpClientFactory(input.allowUnpinnedDevelopmentTransport);
       const result = await acceptRemoteInvitation(
-        input.invitationJson,
+        input.pairingCode,
         input.alias,
         input.deviceName,
         client,

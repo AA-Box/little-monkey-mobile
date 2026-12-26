@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["PinnedHttpModule"]
+  },
+  "android": {
+    "modules": ["app.littlemonkey.pinnedhttp.PinnedHttpModule"]
+  }
+}

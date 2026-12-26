@@ -4,7 +4,7 @@ Little Monkey Mobile is the iOS/Android companion for a user-owned Little Monkey
 
 ## Implemented client flows
 
-- Pair by scanning or pasting a versioned invitation. Remote requests are sequence-numbered and signed, and the client requires the invitation's pinned TLS certificate fingerprint unless the user explicitly enables the visible trusted-LAN development override.
+- Pair by scanning or pasting the short code that the node shows, or the whole invitation as JSON. The app shows where the code leads before it connects. Remote requests are sequence-numbered and signed, and go only to the certificate that the code names. See [Pairing and the pinned certificate](#pairing-and-the-pinned-certificate).
 - View node reachability, sessions, runs, event timelines, pending approvals, verified artifacts, saved workflows, and the local device audit trail.
 - Approve or deny the exact operation digest, cancel a run, or engage the node kill switch only when the pairing grant contains that capability.
 - Read without the node: the last lists of runs, chats, approvals and workflows, and every event timeline and artifact that was opened on the phone. Each of these views says that it is a saved copy and from when. See [Reading without the node](#reading-without-the-node).
@@ -13,6 +13,17 @@ Little Monkey Mobile is the iOS/Android companion for a user-owned Little Monkey
 - Unpair locally even if the node is unreachable, while clearly warning when server-side revocation could not be confirmed.
 
 The app includes a demo node so every screen and offline transition can be exercised without a server.
+
+## Pairing and the pinned certificate
+
+Little Monkey on the desktop shows the code under **Settings → Background agents → Remote handoff** once you create an invitation: as a QR code and as text to copy. It starts with `littlemonkey://pair/` and holds a version, the address and name of the node, a pairing handle, a token that works once, the SHA-256 of the node's certificate, and the time it expires. The invitation as JSON holds the certificate itself as well and is too large to scan; the app reads both.
+
+- **The certificate comes over the connection.** The phone accepts it only if its SHA-256 is the one in the code. Any other certificate ends the TLS handshake, before the token or a signature is sent. The app compares the digest again when the answer arrives. The same check guards every later request.
+- **No authority is asked.** A node may have a certificate that its owner made. Its host name is not compared, and an expired certificate is refused.
+- **Refused codes.** An expired or incomplete code, one that stays valid for more than an hour, one of another version, and one that does not lead to an HTTPS host never cause a connection. The node refuses a code that was used or whose token was changed, and the app shows its reason.
+- **What the phone may do** is not in the short code. The node says so in its answer, over the pinned connection, and Settings lists it.
+
+React Native cannot do this by itself: `fetch` has no access to the certificate. The native part is the local Expo module in `modules/pinned-http`, with `HttpsURLConnection` on Android and the Network framework on iOS, where `URLSession` would need an exception from App Transport Security for the whole app. Expo Go and the web build do not contain it. They connect to a node only with the visible switch for unpinned development transport, which a build with the module does not offer.
 
 ## Reading without the node
 
@@ -41,9 +52,9 @@ npm run export:ios
 npm run export:android
 ```
 
-`npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, signing, and app-store submission remain release gates that require real devices and publisher credentials.
+`npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. The Android part of the pinned connection has JUnit tests against a real TLS server in `modules/pinned-http/android/src/test`; they need no phone. Its iOS part has none yet. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, signing, and app-store submission remain release gates that require real devices and publisher credentials.
 
-Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
+Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (build with the native module and run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
 
 ## Project structure
 
@@ -61,7 +72,8 @@ src/
   state/AppProvider.tsx   App-wide state and orchestration
   storage/               Secure credential vault, local store, offline cache, storage security policy
   ui/components.tsx       Base UI primitives
-__tests__/              Protocol, storage, and sync engine tests
+modules/pinned-http/     Native HTTPS that accepts only the paired certificate (Kotlin, Swift)
+__tests__/              Protocol, pairing, storage, and sync engine tests
 android/, ios/           Native projects (generated via `expo prebuild`; gitignored)
 ```
 

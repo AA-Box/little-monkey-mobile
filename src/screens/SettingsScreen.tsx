@@ -5,6 +5,7 @@ import { Bell, BellOff, KeyRound, LogOut, ShieldCheck, Trash2 } from 'lucide-rea
 
 import { colors, spacing } from '../design/tokens';
 import { NodeProfile } from '../domain/types';
+import { nativePinningAvailable } from '../protocol/nativeHttp';
 import { useApp } from '../state/AppProvider';
 import { ActionButton, Badge, Card, Header, InlineError, Screen, SectionTitle, uiStyles } from '../ui/components';
 
@@ -71,7 +72,7 @@ export function SettingsScreen() {
         <Text selectable style={uiStyles.mono}>{profile.runnerUrl}</Text>
         <Text style={uiStyles.caption}>Pinned certificate SHA-256</Text>
         <Text selectable style={uiStyles.mono}>{profile.certificateSha256}</Text>
-        {profile.allowUnpinnedDevelopmentTransport ? <Badge tone="warning">development transport is unpinned</Badge> : <Badge tone="protected">pin required</Badge>}
+        {profile.allowUnpinnedDevelopmentTransport && !nativePinningAvailable ? <Badge tone="warning">development transport is unpinned</Badge> : <Badge tone="protected">pin required</Badge>}
       </Card>
 
       <SectionTitle>Capabilities</SectionTitle>
