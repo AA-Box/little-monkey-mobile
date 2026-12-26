@@ -1,0 +1,89 @@
+name: Native apps
+
+# Compiles the iOS and Android apps with the native code in `modules/`, which
+# neither the TypeScript checks nor Expo Go can show to be broken. Nothing is
+# signed or published. Other changes cannot break these builds, so they do not
+# start them.
+on:
+  pull_request:
+    paths: &native
+      - .github/workflows/native-apps.yml
+      - modules/**
+      - app.json
+      - package.json
+      - package-lock.json
+  push:
+    branches: [main]
+    paths: *native
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPO_NO_TELEMETRY: 1
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Generate the Android project
+        run: npx --no-install expo prebuild --platform android --no-install
+      - name: Test the pinned connection
+        working-directory: android
+        run: ./gradlew :pinned-http:testDebugUnitTest
+      - name: Build the app
+        working-directory: android
+        run: ./gradlew :app:assembleDebug -PreactNativeArchitectures=x86_64
+
+  ios:
+    # Expo's core needs Swift 6.2, which comes with Xcode 26.
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Test the pinned connection
+        run: python3 modules/pinned-http/ios/tests/run.py
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Generate the iOS project
+        run: npx --no-install expo prebuild --platform ios --no-install
+      - name: Install the pods
+        working-directory: ios
+        run: pod install
+      - name: Build the app for the simulator
+        working-directory: ios
+        run: >-
+          xcodebuild build -quiet
+          -workspace LittleMonkey.xcworkspace
+          -scheme LittleMonkey
+          -configuration Debug
+          -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator'
+          ARCHS=arm64
+          CODE_SIGNING_ALLOWED=NO
+          COMPILER_INDEX_STORE_ENABLE=NO
