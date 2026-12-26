@@ -3,8 +3,9 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { MessageCircle, Send } from 'lucide-react-native';
 
 import { colors, minimumTouchTarget, radius, spacing, typography } from '../design/tokens';
+import { chatFreshness, listFreshness } from '../services/offlineState';
 import { useApp } from '../state/AppProvider';
-import { Badge, Card, EmptyState, Header, InlineError, Screen, SectionTitle, uiStyles } from '../ui/components';
+import { Badge, Card, EmptyState, Header, InlineError, Screen, SectionTitle, StaleNotice, uiStyles } from '../ui/components';
 
 export function ChatScreen() {
   const { snapshot, actions } = useApp();
@@ -17,7 +18,9 @@ export function ChatScreen() {
     () => snapshot.sessions.find((session) => session.id === selectedId) ?? snapshot.sessions[0] ?? null,
     [selectedId, snapshot.sessions],
   );
-  const messages = selected ? snapshot.messages[selected.id] ?? [] : [];
+  const savedMessages = selected ? snapshot.messages[selected.id] : undefined;
+  const messages = savedMessages ?? [];
+  const { reachability } = snapshot.sync;
 
   async function send() {
     if (!selected || !draft.trim()) return;
@@ -39,7 +42,7 @@ export function ChatScreen() {
       <Header
         eyebrow="Node conversations"
         title="Chat"
-        subtitle="The node keeps model credentials and workspace authority. Offline prompts remain queued on this phone until policy checks can run."
+        subtitle="The node keeps model credentials and workspace authority. Prompts written offline stay on this phone until you send them."
       />
 
       {!canChat ? (
@@ -50,6 +53,9 @@ export function ChatScreen() {
       ) : null}
 
       <SectionTitle>Sessions</SectionTitle>
+      {snapshot.sessions.length > 0 || reachability !== 'online' ? (
+        <StaleNotice view={listFreshness(snapshot, 'sessions')} reachability={reachability} />
+      ) : null}
       {snapshot.sessions.length === 0 ? (
         <EmptyState title="No shared sessions" detail="Refresh the node. If runs load but sessions do not, the paired node has not enabled its mobile session API extension." />
       ) : (
@@ -76,8 +82,13 @@ export function ChatScreen() {
       {selected ? (
         <>
           <SectionTitle>{selected.title}</SectionTitle>
+          <StaleNotice
+            view={chatFreshness(snapshot, selected.id)}
+            reachability={reachability}
+            {...(savedMessages ? { detail: 'Only the newest messages are kept.' } : {})}
+          />
           <Card style={styles.transcript}>
-            {messages.length === 0 ? <Text style={uiStyles.muted}>No messages in this session.</Text> : messages.map((message) => (
+            {messages.length === 0 ? <Text style={uiStyles.muted}>{savedMessages ? 'No messages in this session.' : 'This chat is not among the copies on this phone.'}</Text> : messages.map((message) => (
               <View key={message.id} style={[styles.message, message.role === 'user' ? styles.messageUser : styles.messageAssistant]}>
                 <View style={uiStyles.between}>
                   <Text style={styles.role}>{message.role}</Text>
@@ -94,14 +105,14 @@ export function ChatScreen() {
               multiline
               onChangeText={setDraft}
               onSubmitEditing={() => void send()}
-              placeholder={snapshot.sync.reachability === 'online' ? 'Message the paired node…' : 'Prompt will stay queued offline…'}
+              placeholder={reachability === 'online' ? 'Message the paired node…' : 'Prompt will wait on this phone…'}
               placeholderTextColor={colors.textMuted}
               style={styles.input}
               value={draft}
             />
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={snapshot.sync.reachability === 'online' ? 'Send message' : 'Queue message'}
+              accessibilityLabel={reachability === 'online' ? 'Send message' : 'Queue message'}
               accessibilityState={{ disabled: !canChat || !draft.trim() || busy, busy }}
               disabled={!canChat || !draft.trim() || busy}
               onPress={() => void send()}

@@ -3,16 +3,9 @@ import { StyleSheet, Switch, Text, View } from 'react-native';
 import { CloudOff, RefreshCw, ShieldCheck, UploadCloud } from 'lucide-react-native';
 
 import { colors, spacing } from '../design/tokens';
+import { heldCount, listFreshness, relativeTime } from '../services/offlineState';
 import { useApp } from '../state/AppProvider';
-import { ActionButton, Badge, Card, Header, InlineError, Screen, SectionTitle, uiStyles } from '../ui/components';
-
-function relativeTime(value: number | undefined): string {
-  if (!value) return 'never';
-  const seconds = Math.max(0, Math.round((Date.now() - value) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
-  return `${Math.round(seconds / 3600)}h ago`;
-}
+import { ActionButton, Badge, Card, Header, InlineError, Screen, SectionTitle, StaleNotice, uiStyles } from '../ui/components';
 
 export function HomeScreen() {
   const { snapshot, actions } = useApp();
@@ -20,6 +13,7 @@ export function HomeScreen() {
   const [error, setError] = useState<string | null>(null);
   const profile = snapshot.profile!;
   const online = snapshot.sync.reachability === 'online';
+  const held = heldCount(snapshot.queue);
 
   async function run(kind: 'refresh' | 'sync') {
     setBusy(kind);
@@ -65,7 +59,7 @@ export function HomeScreen() {
           <View style={styles.demoToggle}>
             <View style={styles.demoCopy}>
               <Text style={uiStyles.strong}>Demo connectivity</Text>
-              <Text style={uiStyles.caption}>Turn this off to verify that prompts, captures, and workflows stay visibly queued.</Text>
+              <Text style={uiStyles.caption}>Turn this off to verify that what you opened stays readable, and that prompts, captures, and workflows stay visibly queued.</Text>
             </View>
             <Switch
               accessibilityLabel="Demo node online"
@@ -78,6 +72,7 @@ export function HomeScreen() {
       ) : null}
 
       <SectionTitle>Today</SectionTitle>
+      <StaleNotice view={listFreshness(snapshot, 'runs')} reachability={snapshot.sync.reachability} />
       <View style={styles.metrics}>
         <Metric label="Waiting approvals" value={snapshot.approvals.filter((item) => item.state === 'pending').length} tone="warning" />
         <Metric label="Active runs" value={snapshot.runs.filter((run) => ['queued', 'running', 'waiting_approval'].includes(run.status)).length} tone="primary" />
@@ -86,13 +81,20 @@ export function HomeScreen() {
       </View>
 
       <SectionTitle>Offline queue</SectionTitle>
+      {online && held > 0 ? (
+        <Card tone="warning">
+          <Text style={uiStyles.strong}>{held === 1 ? 'One item waits for you' : `${held} items wait for you`}</Text>
+          <Text style={uiStyles.muted}>The node is back. What was queued while it was away is not sent by itself: check it below, remove what is out of date, then send the rest.</Text>
+          <ActionButton label="Send the queue now" icon={<UploadCloud color={colors.white} size={17} />} onPress={() => void run('sync')} busy={busy === 'sync'} />
+        </Card>
+      ) : null}
       {snapshot.queue.length === 0 ? (
         <Card><Text style={uiStyles.muted}>Nothing is waiting. Offline work will be listed here before it can execute.</Text></Card>
       ) : snapshot.queue.slice(0, 8).map((item) => (
         <Card key={item.id} tone={item.state === 'failed' ? 'danger' : 'warning'}>
           <View style={uiStyles.between}>
             <Text style={uiStyles.strong}>{item.payload.kind}</Text>
-            <Badge tone={item.state === 'failed' ? 'danger' : 'warning'}>{item.state}</Badge>
+            <Badge tone={item.state === 'failed' ? 'danger' : 'warning'}>{item.state === 'queued' && item.held ? 'waits for you' : item.state}</Badge>
           </View>
           <Text numberOfLines={3} style={uiStyles.muted}>
             {item.payload.kind === 'chat'

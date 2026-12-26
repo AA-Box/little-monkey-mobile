@@ -1,3 +1,4 @@
+import { useIsFocused } from '@react-navigation/native';
 import React, { useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
 import { Bell, BellOff, KeyRound, LogOut, ShieldCheck, Trash2 } from 'lucide-react-native';
@@ -13,6 +14,9 @@ export function SettingsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const profile = snapshot.profile!;
+  // The copies are not part of the snapshot: read them again when the tab opens.
+  useIsFocused();
+  const offline = actions.offlineUsage();
 
   async function setNotifications(preference: NodeProfile['notificationPreference']) {
     setBusy(`notify:${preference}`);
@@ -28,8 +32,20 @@ export function SettingsScreen() {
     }
   }
 
+  async function deleteCopies() {
+    setBusy('copies');
+    setError(null);
+    try {
+      await actions.deleteOfflineCopies();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The saved copies could not be deleted.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
   function confirmUnpair() {
-    Alert.alert('Unpair this device?', 'The app asks the node to revoke this device, deletes the device secret from SecureStore, and clears local controller state. If revocation cannot be confirmed, the pairing screen will show the node-side cleanup required.', [
+    Alert.alert('Unpair this device?', 'The app asks the node to revoke this device, deletes the device secret from SecureStore, and clears local controller state with every saved copy. If revocation cannot be confirmed, the pairing screen will show the node-side cleanup required.', [
       { text: 'Keep paired', style: 'cancel' },
       {
         text: 'Unpair',
@@ -76,6 +92,13 @@ export function SettingsScreen() {
         </View>
         <Badge tone="primary">current: {profile.notificationPreference}</Badge>
         {notice ? <Text style={uiStyles.caption}>{notice}</Text> : null}
+      </Card>
+
+      <SectionTitle>Reading without the node</SectionTitle>
+      <Card>
+        <Text style={uiStyles.muted}>Timelines and artifacts that you open stay readable on this phone, next to the last lists of runs and chats. The least recently opened ones are deleted when the space is used up, and all of them when you unpair.</Text>
+        <Text style={uiStyles.strong}>{offline.entries} saved · {(offline.bytes / 1_048_576).toFixed(1)} of {Math.round(offline.limitBytes / 1_048_576)} MB</Text>
+        <ActionButton label="Delete saved copies" tone="ghost" icon={<Trash2 color={colors.text} size={17} />} onPress={() => void deleteCopies()} disabled={offline.entries === 0} busy={busy === 'copies'} />
       </Card>
 
       <SectionTitle>Recent device audit</SectionTitle>

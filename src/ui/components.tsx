@@ -12,7 +12,10 @@ import {
   ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { CloudOff } from 'lucide-react-native';
 import { colors, minimumTouchTarget, radius, spacing, typography } from '../design/tokens';
+import { SyncSnapshot } from '../domain/types';
+import { staleLabel, ViewFreshness } from '../services/offlineState';
 
 export function Screen({ children, scroll = true }: PropsWithChildren<{ scroll?: boolean }>) {
   const content = <View style={styles.screenContent}>{children}</View>;
@@ -129,6 +132,23 @@ export function EmptyState({ title, detail }: { title: string; detail: string })
   );
 }
 
+/** Stands above everything that is not current: that it is a saved copy, from
+ * when, and why. Draws nothing while the view is current. */
+export function StaleNotice({ view, reachability, detail }: {
+  view: ViewFreshness;
+  reachability: SyncSnapshot['reachability'];
+  detail?: string;
+}) {
+  const label = staleLabel(view, reachability);
+  if (!label) return null;
+  return (
+    <View accessible style={styles.staleBox}>
+      <CloudOff color={colors.warning} size={17} />
+      <Text style={styles.staleText}>{detail ? `${label} ${detail}` : label}</Text>
+    </View>
+  );
+}
+
 export const uiStyles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
@@ -175,6 +195,8 @@ const styles = StyleSheet.create({
   hint: { color: colors.textMuted, fontFamily: typography.regular, fontSize: 12, lineHeight: 17 },
   errorBox: { borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, backgroundColor: colors.dangerMuted, padding: spacing.md },
   errorText: { color: colors.text, fontFamily: typography.regular, fontSize: 14, lineHeight: 20 },
+  staleBox: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.warning, borderRadius: radius.md, backgroundColor: colors.warningMuted, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  staleText: { flex: 1, color: colors.text, fontFamily: typography.regular, fontSize: 13, lineHeight: 18 },
   emptyTitle: { color: colors.text, fontFamily: typography.bold, fontSize: 16 },
   emptyDetail: { color: colors.textMuted, fontFamily: typography.regular, fontSize: 14, lineHeight: 20 },
 });
