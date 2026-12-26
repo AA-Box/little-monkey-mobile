@@ -33,7 +33,7 @@ npm run export:ios
 npm run export:android
 ```
 
-`npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, and app-store submission remain release gates that require real devices and publisher credentials.
+`npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, signing, and app-store submission remain release gates that require real devices and publisher credentials.
 
 Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
 
