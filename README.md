@@ -52,7 +52,7 @@ npm run export:ios
 npm run export:android
 ```
 
-`npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. The Android part of the pinned connection has JUnit tests against a real TLS server in `modules/pinned-http/android/src/test`; they need no phone. Its iOS part has none yet. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, signing, and app-store submission remain release gates that require real devices and publisher credentials.
+`npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. The Android part of the pinned connection has JUnit tests against a real TLS server in `modules/pinned-http/android/src/test`; they need no phone. The tests of its iOS part need a Mac: `python3 modules/pinned-http/ios/tests/run.py`. On GitHub, the workflow `native-apps.yml` runs both and builds the two apps whenever native code, packages or `app.json` change; it signs nothing. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, signing, and app-store submission remain release gates that require real devices and publisher credentials.
 
 Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (build with the native module and run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
 
