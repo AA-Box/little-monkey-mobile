@@ -42,19 +42,26 @@ export interface RemoteScopes {
   max_artifact_bytes: number;
 }
 
-export interface PairingInvitation {
-  protocol_version: number;
-  runner_id: string;
-  runner_url: string;
-  server_certificate_pem: string;
-  server_certificate_sha256: string;
-  pairing_id: string;
-  pairing_token: string;
-  expires_at_ms: number;
+export interface PairingGrant {
   scopes: RemoteScopes;
   /** Optional mobile-controller extension. Legacy nodes omit this and expose
    * only `scopes.actions`; an upgraded node must echo a subset when pairing. */
   capabilities: DeviceCapability[];
+}
+
+export interface PairingInvitation {
+  protocol_version: number;
+  runner_id: string;
+  runner_url: string;
+  /** Null in a short code, which names the certificate by its digest only. */
+  server_certificate_pem: string | null;
+  server_certificate_sha256: string;
+  pairing_id: string;
+  pairing_token: string;
+  expires_at_ms: number;
+  /** What the node offers. Null in a short code: the node says it over the
+   * pinned connection when it accepts the pairing. */
+  grant: PairingGrant | null;
 }
 
 export interface PairAcceptResponse {
@@ -76,6 +83,7 @@ export interface NodeProfile {
   runnerUrl: string;
   deviceId: string;
   certificateSha256: string;
+  /** Empty when the node was paired by a short code without native pinning. */
   certificatePem: string;
   secretGeneration: number;
   capabilities: DeviceCapability[];

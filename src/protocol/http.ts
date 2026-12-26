@@ -10,6 +10,8 @@ export interface HttpResponse {
   status: number;
   ok: boolean;
   body: unknown;
+  /** The certificate that the node proved to hold. Only from a pinned client. */
+  peerCertificatePem?: string;
 }
 
 export interface PinnedHttpClient {
@@ -20,9 +22,29 @@ export interface PinnedHttpClient {
 export class PinningUnavailableError extends Error {
   constructor() {
     super(
-      'Certificate pinning requires the production native HTTP adapter. Use Demo mode, install the native adapter, or explicitly enable unpinned development transport.',
+      'This build cannot check the certificate of a node, because its native part is missing (Expo Go and the web build have none). Use a development or release build, Demo mode, or explicitly enable unpinned development transport.',
     );
     this.name = 'PinningUnavailableError';
+  }
+}
+
+/** Another certificate answered. The connection ended before a request was
+ * sent, so neither a token nor a signature left the phone. */
+export class CertificateMismatchError extends Error {
+  constructor() {
+    super(
+      'Another certificate answered than the one this phone was given for the node. Nothing was sent. If the node has a new certificate, pair again with a new code; otherwise something else answers at its address.',
+    );
+    this.name = 'CertificateMismatchError';
+  }
+}
+
+export function parseBody(text: string): unknown {
+  if (text.length === 0) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { message: text };
   }
 }
 
@@ -45,24 +67,6 @@ export class FetchHttpClient implements PinnedHttpClient {
       ...(request.headers ? { headers: request.headers } : {}),
       ...(request.body === undefined ? {} : { body: request.body }),
     });
-    const text = await response.text();
-    let body: unknown = null;
-    if (text.length > 0) {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = { message: text };
-      }
-    }
-    return { status: response.status, ok: response.ok, body };
+    return { status: response.status, ok: response.ok, body: parseBody(await response.text()) };
   }
-}
-
-/**
- * Contract for a development-build module backed by URLSession/OkHttp. Its
- * implementation must compare the peer DER certificate SHA-256 digest to
- * `expectedCertificateSha256` before returning any response bytes.
- */
-export interface NativePinnedHttpClient extends PinnedHttpClient {
-  readonly pinningMode: 'native';
 }

@@ -1,15 +1,27 @@
 import {
   PairAcceptResponse,
+  PairingGrant,
   PairingInvitation,
   DeviceCapability,
   REMOTE_PROTOCOL_VERSION,
   RemoteScopes,
 } from '../domain/types';
-import { certificateFingerprint } from './crypto';
+import { certificateFingerprint, urlSafeBase64ToBytes } from './crypto';
+
+/** Starts the short code. The same text is in the QR code and in the field to
+ * copy from; the node defines it in `daemon/remote/protocol.rs`. */
+export const PAIRING_CODE_PREFIX = 'littlemonkey://pair/';
+const MAX_PAIRING_CODE_LENGTH = 8 * 1024;
+const PAIRING_CODE_FIELDS = ['v', 'r', 'u', 'p', 't', 'f', 'e'];
+/** An HTTPS origin: no user name, path, query or fragment. */
+const HTTPS_ORIGIN = /^https:\/\/[^\s/?#@\\]+$/;
 
 const SHA256_PATTERN = /^[a-fA-F0-9]{64}$/;
 const ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,254}[a-zA-Z0-9]$|^[a-zA-Z0-9]$/;
-const LEGACY_ACTIONS = new Set([
+/** What the node allows in a pairing handle: it may also begin or end with a
+ * sign, as about one in 32 does. */
+const PAIRING_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,256}$/;
+const LEGACY_ACTIONS = new Set<RemoteScopes['actions'][number]>([
   'view_runs',
   'view_events',
   'read_artifacts',
@@ -53,9 +65,9 @@ function number(value: unknown, label: string): number {
   return value;
 }
 
-function id(value: unknown, label: string): string {
+function id(value: unknown, label: string, pattern = ID_PATTERN): string {
   const parsed = string(value, label);
-  if (!ID_PATTERN.test(parsed)) {
+  if (!pattern.test(parsed)) {
     throw new Error(`${label} is not a valid remote identifier.`);
   }
   return parsed;
@@ -68,19 +80,23 @@ function stringArray(value: unknown, label: string): string[] {
   return value.map((item, index) => id(item, `${label}[${index}]`));
 }
 
+/** The entries that this app has a use for. A node can grant more, such as
+ * pausing a run or using the camera; the app never uses what it leaves out. */
+function known<T extends string>(value: unknown, supported: ReadonlySet<T>, label: string): T[] {
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array.`);
+  return value.filter((entry, index): entry is T => {
+    if (typeof entry !== 'string') throw new Error(`${label}[${index}] must be a string.`);
+    return supported.has(entry as T);
+  });
+}
+
 function parseDeviceCapabilities(
   value: unknown,
   legacyActions: RemoteScopes['actions'],
   label: string,
 ): DeviceCapability[] {
   if (value === undefined) return [...legacyActions];
-  if (!Array.isArray(value)) throw new Error(`${label} must be an array.`);
-  const result = value.map((entry, index) => {
-    if (typeof entry !== 'string' || !DEVICE_CAPABILITIES.has(entry as DeviceCapability)) {
-      throw new Error(`Unsupported device capability at ${label}[${index}]: ${String(entry)}`);
-    }
-    return entry as DeviceCapability;
-  });
+  const result = known(value, DEVICE_CAPABILITIES, label);
   for (const action of legacyActions) {
     if (!result.includes(action)) {
       throw new Error(`${label} must include granted legacy action ${action}.`);
@@ -91,15 +107,10 @@ function parseDeviceCapabilities(
 
 export function parseRemoteScopes(value: unknown): RemoteScopes {
   const source = object(value, 'Pairing scopes');
-  if (!Array.isArray(source.actions) || source.actions.length === 0) {
-    throw new Error('Pairing scopes require at least one action.');
+  const actions = known(source.actions, LEGACY_ACTIONS, 'scopes.actions');
+  if (actions.length === 0) {
+    throw new Error('Pairing scopes require at least one action that this app supports.');
   }
-  const actions = source.actions.map((action) => {
-    if (typeof action !== 'string' || !LEGACY_ACTIONS.has(action)) {
-      throw new Error(`Unsupported remote action: ${String(action)}`);
-    }
-    return action as RemoteScopes['actions'][number];
-  });
   const runIds = stringArray(source.run_ids ?? [], 'scopes.run_ids');
   const workspaceIds = stringArray(source.workspace_ids ?? [], 'scopes.workspace_ids');
   if (runIds.length === 0 && workspaceIds.length === 0) {
@@ -126,37 +137,87 @@ export function parseRemoteScopes(value: unknown): RemoteScopes {
   };
 }
 
-export function parsePairingInvitation(raw: string | unknown, nowMs = Date.now()): PairingInvitation {
-  let decoded: unknown = raw;
+function parseShortCode(code: string): PairingInvitation {
+  let decoded: unknown;
+  try {
+    if (code.length > MAX_PAIRING_CODE_LENGTH) throw new Error('too long');
+    const bytes = urlSafeBase64ToBytes(code.slice(PAIRING_CODE_PREFIX.length));
+    decoded = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error('Pairing code is incomplete or damaged. Scan or copy it again.');
+  }
+  const source = object(decoded, 'Pairing code');
+  // Before the fields, which another version may name differently.
+  requireProtocolVersion(number(source.v, 'Pairing code version'));
+  if (
+    Object.keys(source).length !== PAIRING_CODE_FIELDS.length ||
+    !PAIRING_CODE_FIELDS.every((field) => field in source)
+  ) {
+    throw new Error('Pairing code does not have the fields of its version.');
+  }
+  return {
+    protocol_version: REMOTE_PROTOCOL_VERSION,
+    runner_id: id(source.r, 'runner_id'),
+    runner_url: string(source.u, 'runner_url').replace(/\/$/, ''),
+    server_certificate_pem: null,
+    server_certificate_sha256: string(source.f, 'server_certificate_sha256').toLowerCase(),
+    pairing_id: id(source.p, 'pairing_id', PAIRING_ID_PATTERN),
+    pairing_token: string(source.t, 'pairing_token'),
+    expires_at_ms: number(source.e, 'expires_at_ms'),
+    grant: null,
+  };
+}
+
+function parseFullInvitation(raw: unknown): PairingInvitation {
+  let decoded = raw;
   if (typeof raw === 'string') {
     try {
       decoded = JSON.parse(raw);
     } catch {
-      throw new Error('Pairing code must contain valid invitation JSON.');
+      throw new Error(`This is neither a ${PAIRING_CODE_PREFIX}… code nor an invitation in JSON.`);
     }
   }
   const source = object(decoded, 'Pairing invitation');
-  const scopes = parseRemoteScopes(source.scopes);
-  const invitation: PairingInvitation = {
-    protocol_version: number(source.protocol_version, 'protocol_version'),
+  requireProtocolVersion(number(source.protocol_version, 'protocol_version'));
+  const pem = string(source.server_certificate_pem, 'server_certificate_pem');
+  const fingerprint = string(source.server_certificate_sha256, 'server_certificate_sha256').toLowerCase();
+  if (certificateFingerprint(pem) !== fingerprint) {
+    throw new Error('Certificate contents do not match the pinned identity.');
+  }
+  return {
+    protocol_version: REMOTE_PROTOCOL_VERSION,
     runner_id: id(source.runner_id, 'runner_id'),
     runner_url: string(source.runner_url, 'runner_url').replace(/\/$/, ''),
-    server_certificate_pem: string(source.server_certificate_pem, 'server_certificate_pem'),
-    server_certificate_sha256: string(
-      source.server_certificate_sha256,
-      'server_certificate_sha256',
-    ).toLowerCase(),
-    pairing_id: id(source.pairing_id, 'pairing_id'),
+    server_certificate_pem: pem,
+    server_certificate_sha256: fingerprint,
+    pairing_id: id(source.pairing_id, 'pairing_id', PAIRING_ID_PATTERN),
     pairing_token: string(source.pairing_token, 'pairing_token'),
     expires_at_ms: number(source.expires_at_ms, 'expires_at_ms'),
+    grant: parseGrant(source),
+  };
+}
+
+function requireProtocolVersion(version: number): void {
+  if (version !== REMOTE_PROTOCOL_VERSION) {
+    throw new Error(`Unsupported protocol version ${version}. Update the app and the node.`);
+  }
+}
+
+function parseGrant(source: Record<string, unknown>): PairingGrant {
+  const scopes = parseRemoteScopes(source.scopes);
+  return {
     scopes,
     capabilities: parseDeviceCapabilities(source.capabilities, scopes.actions, 'capabilities'),
   };
-  if (invitation.protocol_version !== REMOTE_PROTOCOL_VERSION) {
-    throw new Error(`Unsupported protocol version ${invitation.protocol_version}.`);
-  }
-  if (!invitation.runner_url.startsWith('https://')) {
-    throw new Error('Remote endpoint must use HTTPS.');
+}
+
+/** Reads what was scanned or pasted: the short code or the whole invitation. */
+export function parsePairingInvitation(raw: string | unknown, nowMs = Date.now()): PairingInvitation {
+  // A message or a terminal may have broken the short code into lines.
+  const code = typeof raw === 'string' ? raw.replace(/\s/g, '') : '';
+  const invitation = code.startsWith(PAIRING_CODE_PREFIX) ? parseShortCode(code) : parseFullInvitation(raw);
+  if (!HTTPS_ORIGIN.test(invitation.runner_url)) {
+    throw new Error('Remote endpoint must use HTTPS and name only a host and a port.');
   }
   if (!SHA256_PATTERN.test(invitation.server_certificate_sha256)) {
     throw new Error('Pinned identity must be a SHA-256 hex digest.');
@@ -169,9 +230,6 @@ export function parsePairingInvitation(raw: string | unknown, nowMs = Date.now()
   }
   if (invitation.expires_at_ms - nowMs > 60 * 60 * 1000) {
     throw new Error('Pairing invitation is not short-lived (maximum one hour).');
-  }
-  if (certificateFingerprint(invitation.server_certificate_pem) !== invitation.server_certificate_sha256) {
-    throw new Error('Certificate contents do not match the pinned identity.');
   }
   return invitation;
 }
@@ -190,21 +248,24 @@ export function parsePairAcceptResponse(
   invitation: PairingInvitation,
 ): PairAcceptResponse {
   const source = object(raw, 'Pairing response');
-  const scopes = parseRemoteScopes(source.scopes);
+  const granted = parseGrant(source);
   const response: PairAcceptResponse = {
     protocol_version: number(source.protocol_version, 'protocol_version'),
     runner_id: id(source.runner_id, 'runner_id'),
     device_id: id(source.device_id, 'device_id'),
     secret_generation: number(source.secret_generation, 'secret_generation'),
     device_secret: string(source.device_secret, 'device_secret'),
-    scopes,
-    capabilities: parseDeviceCapabilities(source.capabilities, scopes.actions, 'capabilities'),
+    ...granted,
   };
+  // A short code names no grant, so there is nothing to compare: the node that
+  // proved the pinned certificate is the one that decides it.
+  const { grant } = invitation;
   if (
     response.protocol_version !== REMOTE_PROTOCOL_VERSION ||
     response.runner_id !== invitation.runner_id ||
-    !isSubset(response.scopes, invitation.scopes) ||
-    !response.capabilities.every((capability) => invitation.capabilities.includes(capability))
+    (grant &&
+      (!isSubset(granted.scopes, grant.scopes) ||
+        !granted.capabilities.every((capability) => grant.capabilities.includes(capability))))
   ) {
     throw new Error('Pairing response attempted to change runner identity or granted scope.');
   }

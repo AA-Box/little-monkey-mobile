@@ -7,6 +7,8 @@ import {
   CaptureDraft,
   ChatMessage,
   NodeProfile,
+  PairAcceptResponse,
+  PairingInvitation,
   REMOTE_PROTOCOL_VERSION,
   RemoteArtifact,
   RunEventSummary,
@@ -16,7 +18,7 @@ import {
 } from '../domain/types';
 import { bytesToUrlSafeBase64, sha256Hex, signCanonicalRequest } from './crypto';
 import { verifiedArtifactBytes } from './artifacts';
-import { HttpResponse, PinnedHttpClient, PinningUnavailableError } from './http';
+import { CertificateMismatchError, HttpResponse, PinnedHttpClient, PinningUnavailableError } from './http';
 import {
   DeviceRevokedError,
   NodeTransport,
@@ -93,6 +95,22 @@ function runFromJson(value: unknown): RunSummary {
   };
 }
 
+/** The node has used up the token when it answers. If its answer cannot be
+ * used, the person has to know that the node now lists a device. */
+function readAcceptance(response: HttpResponse, invitation: PairingInvitation): PairAcceptResponse {
+  try {
+    return parsePairAcceptResponse(response.body, invitation);
+  } catch (error) {
+    const deviceId = asObject(response.body).device_id;
+    const reason = error instanceof Error ? error.message : 'The pairing answer cannot be used.';
+    throw new Error(
+      typeof deviceId === 'string'
+        ? `${reason} The code is used up: remove ${deviceId} on the node and create a new code.`
+        : reason,
+    );
+  }
+}
+
 export async function acceptRemoteInvitation(
   rawInvitation: string,
   alias: string,
@@ -116,7 +134,7 @@ export async function acceptRemoteInvitation(
   if (!response.ok) {
     throw new RemoteApiError(response.status, errorMessage(response));
   }
-  const accepted = parsePairAcceptResponse(response.body, invitation);
+  const accepted = readAcceptance(response, invitation);
   const profile: NodeProfile = {
     mode: 'remote',
     alias,
@@ -124,7 +142,7 @@ export async function acceptRemoteInvitation(
     runnerUrl: invitation.runner_url,
     deviceId: accepted.device_id,
     certificateSha256: invitation.server_certificate_sha256,
-    certificatePem: invitation.server_certificate_pem,
+    certificatePem: invitation.server_certificate_pem ?? response.peerCertificatePem ?? '',
     secretGeneration: accepted.secret_generation,
     // The accept response is authoritative because a node may down-scope an
     // invitation. Never retain a capability the node declined at pairing.
@@ -212,6 +230,7 @@ export class RemoteNodeTransport implements NodeTransport {
           error instanceof RemoteApiError ||
           error instanceof RemoteFeatureUnavailableError ||
           error instanceof DeviceRevokedError ||
+          error instanceof CertificateMismatchError ||
           error instanceof PinningUnavailableError
         ) {
           throw error;
@@ -227,7 +246,7 @@ export class RemoteNodeTransport implements NodeTransport {
       await this.call('GET', '/v1/remote/runs');
       return true;
     } catch (error) {
-      if (error instanceof DeviceRevokedError) throw error;
+      if (error instanceof DeviceRevokedError || error instanceof CertificateMismatchError) throw error;
       return false;
     }
   }

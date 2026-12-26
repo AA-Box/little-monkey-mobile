@@ -13,6 +13,7 @@
       "bundleIdentifier": "app.littlemonkey.mobile",
       "infoPlist": {
         "NSCameraUsageDescription": "Scan a Little Monkey pairing code or capture an image.",
+        "NSLocalNetworkUsageDescription": "Reach your own Little Monkey node on this network.",
         "NSMicrophoneUsageDescription": "Record a voice note for your capture queue.",
         "NSPhotoLibraryUsageDescription": "Choose an image for your capture queue."
       }
