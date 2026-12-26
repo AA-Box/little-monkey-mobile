@@ -2,6 +2,11 @@
 
 Little Monkey Mobile is the iOS/Android companion for a user-owned Little Monkey desktop or homelab node. The node remains authoritative for models, provider credentials, workspaces, tools, approvals, and durable runs; the phone is a scoped controller and offline capture surface.
 
+## Install
+
+- **Android:** open the [newest release](https://github.com/AA-Box/little-monkey-mobile/releases/latest) on your phone, download the `.apk` and open it. Android asks once whether your browser may install apps. An update goes over the installed version and keeps your data.
+- **iPhone and iPad:** Apple does not allow installing an app from a download, and the app is not in the App Store yet.
+
 ## Implemented client flows
 
 - Pair by scanning or pasting the short code that the node shows, or the whole invitation as JSON. The app shows where the code leads before it connects. Remote requests are sequence-numbered and signed, and go only to the certificate that the code names. See [Pairing and the pinned certificate](#pairing-and-the-pinned-certificate).
@@ -55,6 +60,18 @@ npm run export:android
 `npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. The Android part of the pinned connection has JUnit tests against a real TLS server in `modules/pinned-http/android/src/test`; they need no phone. The tests of its iOS part need a Mac: `python3 modules/pinned-http/ios/tests/run.py`. On GitHub, the workflow `native-apps.yml` runs both and builds the two apps whenever native code, packages or `app.json` change; it signs nothing. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, signing, and app-store submission remain release gates that require real devices and publisher credentials.
 
 Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (build with the native module and run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
+
+## Releasing
+
+The workflow `release.yml` looks at every change of `main`. When `version` in `app.json` has no release yet, it runs `npm run validate`, builds the Android app, signs it and publishes it as a release with that version. So a new version number is what makes a release. Pull requests that change the workflow get a test APK instead, signed with a key that exists only for that run.
+
+It needs a signing key, once. Android accepts an update only when it is signed with the same key as the installed app, so keep the file and its password in a safe place outside this repository; nobody can replace them.
+
+```sh
+keytool -genkeypair -storetype PKCS12 -keystore little-monkey.p12 -alias little-monkey -keyalg RSA -keysize 4096 -validity 10950 -dname "CN=Little Monkey"
+base64 -w0 little-monkey.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo AA-Box/little-monkey-mobile
+gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile
+```
 
 ## Project structure
 
