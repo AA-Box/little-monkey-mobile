@@ -10,6 +10,14 @@ import {
   PinnedHttpClient,
 } from './http';
 
+/** Expo puts a sentence about the function that was called in front of the
+ * reason. The person is only helped by the reason. */
+function withoutWrapping(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  const reason = error.message.split('→ Caused by: ').pop()?.trim();
+  return reason && reason !== error.message ? new Error(reason) : error;
+}
+
 /** Talks to the node through the native module in `modules/pinned-http`, which
  * ends the TLS handshake when the certificate has another SHA-256 digest than
  * the paired one. That happens before the request is sent. */
@@ -31,7 +39,7 @@ export class NativePinnedHttpClient implements PinnedHttpClient {
       .catch((error: unknown) => {
         throw (error as { code?: unknown } | null)?.code === 'ERR_CERTIFICATE_MISMATCH'
           ? new CertificateMismatchError()
-          : error;
+          : withoutWrapping(error);
       });
     // Looked at once more here, so that no answer is used on the word of the
     // native side alone.

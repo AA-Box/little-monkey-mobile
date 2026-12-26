@@ -40,7 +40,7 @@ struct PinnedAnswer {
 /// private key can finish the handshake.
 ///
 /// Everything after `send` runs on `queue`.
-final class PinnedHttp {
+final class PinnedExchange {
   private static let connectSeconds = 10.0
   private static let silenceSeconds = 30.0
 
@@ -61,7 +61,7 @@ final class PinnedHttp {
   static func send(
     method: String, url: String, headers: [String: String], body: String?, certificateSha256: String
   ) async throws -> PinnedAnswer {
-    let exchange = try PinnedHttp(
+    let exchange = try PinnedExchange(
       method: method, url: url, headers: headers, body: body, certificateSha256: certificateSha256)
     return try await withCheckedThrowingContinuation { continuation in
       exchange.queue.async { exchange.start(continuation) }

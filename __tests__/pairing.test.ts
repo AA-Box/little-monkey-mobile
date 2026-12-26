@@ -197,6 +197,13 @@ describe('pairing with a code', () => {
     await expect(pair(code(), careless)).rejects.toBeInstanceOf(CertificateMismatchError);
   });
 
+  it('shows the reason of a failed connection without the words of the native bridge', async () => {
+    const native: PinnedHttpNative = {
+      request: () => Promise.reject(new Error("Call to function 'request' has been rejected.\n→ Caused by: Connection refused")),
+    };
+    await expect(pair(code(), native)).rejects.toThrow(/^Connection refused$/);
+  });
+
   it('sends nothing for an expired code', async () => {
     const native = new FakeNative();
     await expect(pair(code({ e: Date.now() - 1 }), native)).rejects.toThrow(/expired/);

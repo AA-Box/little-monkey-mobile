@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import Foundation
 
 struct PinnedRequest: Record {
   @Field var method: String = "GET"
@@ -22,7 +23,7 @@ public final class PinnedHttpModule: Module {
 
     AsyncFunction("request") { (request: PinnedRequest) async throws -> [String: Any] in
       do {
-        let answer = try await PinnedHttp.send(
+        let answer = try await PinnedExchange.send(
           method: request.method, url: request.url, headers: request.headers, body: request.body,
           certificateSha256: request.certificateSha256)
         return [
