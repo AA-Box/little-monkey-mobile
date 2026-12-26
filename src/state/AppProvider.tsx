@@ -22,12 +22,13 @@ import {
   QueueItem,
   RemoteArtifact,
   RunEventSummary,
+  SavedCopy,
 } from '../domain/types';
 import { sha256Hex } from '../protocol/crypto';
 import { createDemoProfile, DemoNodeTransport } from '../protocol/demoTransport';
 import { FetchHttpClient, PinnedHttpClient } from '../protocol/http';
 import { acceptRemoteInvitation, RemoteNodeTransport } from '../protocol/remoteTransport';
-import { NodeTransport, RemoteFeatureUnavailableError } from '../protocol/transport';
+import { DeviceRevokedError, NodeTransport, RemoteFeatureUnavailableError } from '../protocol/transport';
 import {
   configureLocalNotifications,
   ExpoPushRegistrationAdapter,
@@ -35,9 +36,22 @@ import {
   notifyApprovalWaiting,
   notifyRunCompleted,
 } from '../services/notifications';
+import { readArtifact, readRunEvents } from '../services/offlineReader';
+import {
+  afterRefresh,
+  afterRestart,
+  afterRevocation,
+  automaticItems,
+  emptyFreshness,
+  goneOffline,
+  queueAfterSending,
+  withQueue,
+} from '../services/offlineState';
 import { flushQueue } from '../services/syncEngine';
 import { CredentialVault } from '../storage/credentialVault';
 import { LocalStore } from '../storage/localStore';
+import { OfflineCache, OfflineUsage } from '../storage/offlineCache';
+import { expoOfflineFiles } from '../storage/offlineFiles';
 
 const initialSnapshot: AppSnapshot = {
   profile: null,
@@ -50,6 +64,7 @@ const initialSnapshot: AppSnapshot = {
   queue: [],
   audit: [],
   sync: { reachability: 'unknown', state: 'idle', message: 'Not paired' },
+  freshness: emptyFreshness,
 };
 
 type HttpClientFactory = (allowUnpinnedDevelopmentTransport: boolean) => PinnedHttpClient;
@@ -66,8 +81,10 @@ interface AppActions {
   sendMessage(sessionId: string, text: string): Promise<void>;
   decideApproval(approval: ApprovalRequest, decision: ApprovalDecision): Promise<void>;
   launchWorkflow(workflowId: string): Promise<void>;
-  loadRunEvents(runId: string): Promise<RunEventSummary[]>;
-  fetchArtifact(runId: string, artifactId: string): Promise<RemoteArtifact>;
+  loadRunEvents(runId: string): Promise<SavedCopy<RunEventSummary[]>>;
+  fetchArtifact(runId: string, artifactId: string): Promise<SavedCopy<RemoteArtifact>>;
+  offlineUsage(): OfflineUsage;
+  deleteOfflineCopies(): Promise<void>;
   cancelRun(runId: string): Promise<void>;
   engageKillSwitch(): Promise<void>;
   addCapture(capture: CaptureDraft): Promise<void>;
@@ -122,6 +139,7 @@ export function AppProvider({
   const forcedDemoOfflineRef = useRef(false);
   const localStore = useMemo(() => new LocalStore(), []);
   const vault = useMemo(() => new CredentialVault(), []);
+  const offlineCache = useMemo(() => new OfflineCache(expoOfflineFiles), []);
 
   const commit = useCallback((update: (current: AppSnapshot) => AppSnapshot) => {
     setSnapshot((current) => {
@@ -156,9 +174,15 @@ export function AppProvider({
     void (async () => {
       const saved = await localStore.load();
       if (!active) return;
-      const hydrated = saved ?? initialSnapshot;
+      const hydrated = afterRestart(saved ?? initialSnapshot);
       snapshotRef.current = hydrated;
       setSnapshot(hydrated);
+      // Without a pairing nothing may be left to read, whatever an interrupted
+      // unpairing missed.
+      await (hydrated.profile
+        ? offlineCache.open(hydrated.profile.deviceId)
+        : offlineCache.close()
+      ).catch((cacheError) => setError(normalizeError(cacheError)));
       if (hydrated.profile) {
         try {
           transportRef.current = await buildTransport(hydrated.profile);
@@ -171,7 +195,7 @@ export function AppProvider({
     return () => {
       active = false;
     };
-  }, [buildTransport, localStore]);
+  }, [buildTransport, localStore, offlineCache]);
 
   useEffect(() => {
     if (!loading) {
@@ -184,14 +208,9 @@ export function AppProvider({
       const profile = snapshotRef.current.profile;
       if (!profile || profile.mode === 'demo') return;
       if (network.isConnected === false) {
-        commit((current) => ({
-          ...current,
-          sync: {
-            reachability: 'offline',
-            state: current.queue.length > 0 ? 'blocked' : 'idle',
-            message: current.queue.length > 0 ? 'Offline · queued work is held locally' : 'Offline',
-          },
-        }));
+        commit((current) =>
+          goneOffline(current, current.queue.length > 0 ? 'Offline · queued work is held locally' : 'Offline'),
+        );
       }
     });
   }, [commit]);
@@ -202,81 +221,85 @@ export function AppProvider({
     if (!transport || !profile) return;
     setError(null);
     if (profile.mode === 'demo' && forcedDemoOfflineRef.current) {
-      commit((current) => ({
-        ...current,
-        sync: { reachability: 'offline', state: 'blocked', message: 'Demo node is offline' },
-      }));
+      commit((current) => goneOffline(current, 'Demo node is offline'));
       return;
     }
-    const reachable = await transport.checkHealth();
+    // Unpairing while a refresh is on its way must not bring the data back.
+    const stillPaired = () => transportRef.current === transport;
+    let reachable: boolean;
+    try {
+      reachable = await transport.checkHealth();
+    } catch (healthError) {
+      if (!(healthError instanceof DeviceRevokedError)) throw healthError;
+      if (!stillPaired()) return;
+      await offlineCache.wipe();
+      commit((current) => afterRevocation(current, healthError.message));
+      return;
+    }
+    if (!stillPaired()) return;
     if (!reachable) {
-      commit((current) => ({
-        ...current,
-        sync: {
-          reachability: 'offline',
-          state: current.queue.length > 0 ? 'blocked' : 'idle',
-          message: 'Node unreachable · no queued action was executed',
-        },
-      }));
+      commit((current) => goneOffline(current, 'Node unreachable · no queued action was executed'));
       return;
     }
 
-    const safe = async <T,>(operation: () => Promise<T>, fallback: T): Promise<T> => {
+    const attempt = async <T,>(operation: () => Promise<T>): Promise<T | undefined> => {
       try {
         return await operation();
       } catch (operationError) {
         if (!(operationError instanceof RemoteFeatureUnavailableError)) {
           setError(normalizeError(operationError));
         }
-        return fallback;
+        return undefined;
       }
     };
-    const runs = await safe(() => transport.listRuns(), snapshotRef.current.runs);
-    const [sessions, approvals, workflows] = await Promise.all([
-      safe(() => transport.listSessions(), snapshotRef.current.sessions),
-      safe(() => transport.listApprovals(runs), snapshotRef.current.approvals),
-      safe(() => transport.listWorkflows(), snapshotRef.current.workflows),
+    const loadedRuns = await attempt(() => transport.listRuns());
+    const runs = loadedRuns ?? snapshotRef.current.runs;
+    const [sessions, loadedApprovals, workflows] = await Promise.all([
+      attempt(() => transport.listSessions()),
+      attempt(() => transport.listApprovals(runs)),
+      attempt(() => transport.listWorkflows()),
     ]);
-    const messageEntries = await Promise.all(
-      sessions.map(async (session) => [
-        session.id,
-        await safe(
-          () => transport.listMessages(session.id),
-          snapshotRef.current.messages[session.id] ?? [],
-        ),
-      ] as const),
+    const messages: Record<string, ChatMessage[]> = {};
+    await Promise.all(
+      (sessions ?? snapshotRef.current.sessions).map(async (session) => {
+        const loaded = await attempt(() => transport.listMessages(session.id));
+        if (loaded) messages[session.id] = loaded;
+      }),
     );
+    if (!stillPaired()) return;
     const old = snapshotRef.current;
-    const newApprovals = approvals.filter(
+    const newApprovals = (loadedApprovals ?? []).filter(
       (candidate) => !old.approvals.some((known) => known.requestId === candidate.requestId),
     );
     const completedRuns = runs.filter((candidate) => {
       const known = old.runs.find((run) => run.runId === candidate.runId);
       return known && known.status !== candidate.status && ['completed', 'failed'].includes(candidate.status);
     });
-    commit((current) => ({
-      ...current,
-      sessions,
-      messages: Object.fromEntries(messageEntries),
-      runs,
-      approvals,
-      workflows,
-      profile: current.profile ? { ...current.profile, lastSeenAtMs: Date.now() } : null,
-      sync: { reachability: 'online', state: 'idle', lastSyncAtMs: Date.now(), message: 'Node online' },
-    }));
+    const result = {
+      ...(loadedRuns ? { runs: loadedRuns } : {}),
+      ...(loadedApprovals ? { approvals: loadedApprovals } : {}),
+      ...(sessions ? { sessions } : {}),
+      ...(workflows ? { workflows } : {}),
+      messages,
+    };
+    const refreshedAtMs = Date.now();
+    commit((current) => afterRefresh(current, result, refreshedAtMs));
     if (profile.notificationPreference !== 'off') {
       await Promise.all([
         ...newApprovals.map(notifyApprovalWaiting),
         ...completedRuns.map(notifyRunCompleted),
       ]).catch(() => undefined);
     }
-  }, [commit]);
+  }, [commit, offlineCache]);
 
-  const syncNow = useCallback(async () => {
+  /** Sends the queue. Without a tap only work that was queued while the node
+   * was reachable goes out; held work waits until the person sends it. */
+  const flush = useCallback(async (requested: boolean) => {
     if (syncingRef.current) return;
     const transport = transportRef.current;
     const current = snapshotRef.current;
-    if (!transport || !current.profile || current.queue.length === 0) return;
+    const items = requested ? current.queue : automaticItems(current.queue);
+    if (!transport || !current.profile || items.length === 0) return;
     syncingRef.current = true;
     commit((value) => ({
       ...value,
@@ -285,16 +308,19 @@ export function AppProvider({
     try {
       const reachable =
         !(current.profile.mode === 'demo' && forcedDemoOfflineRef.current) &&
-        (await transport.checkHealth());
+        (await transport.checkHealth().catch((cause: unknown) => {
+          setError(normalizeError(cause));
+          return false;
+        }));
       const result = await flushQueue(
-        current.queue,
+        items,
         reachable,
         current.profile.capabilities,
         transport,
       );
       const sent = new Set(result.sentIds);
-      const failedById = new Map(result.failed.map((item) => [item.id, item]));
-      const audit = current.queue.map((item) => ({
+      if (transportRef.current !== transport) return;
+      const audit = items.map((item) => ({
         deviceId: current.profile!.deviceId,
         capability: item.requiredCapability,
         timestampMs: Date.now(),
@@ -304,11 +330,10 @@ export function AppProvider({
       }));
       commit((value) => ({
         ...value,
-        queue: value.queue
-          .filter((item) => !sent.has(item.id))
-          .map((item) => failedById.get(item.id) ?? item),
+        queue: queueAfterSending(value.queue, result, reachable),
         audit: [...audit, ...value.audit].slice(0, 100),
         sync: {
+          ...value.sync,
           reachability: reachable ? 'online' : 'offline',
           state: result.blockedReason ? 'blocked' : result.failed.length ? 'error' : 'idle',
           ...(reachable ? { lastSyncAtMs: Date.now() } : {}),
@@ -325,40 +350,45 @@ export function AppProvider({
     }
   }, [commit, refresh]);
 
+  const syncNow = useCallback(() => flush(true), [flush]);
+
   useEffect(() => {
     if (
       !loading &&
       snapshot.profile &&
       snapshot.sync.reachability === 'online' &&
-      snapshot.queue.some((item) => item.state === 'queued')
+      automaticItems(snapshot.queue).length > 0
     ) {
-      void syncNow();
+      void flush(false).catch((cause) => setError(normalizeError(cause)));
     }
-  }, [loading, snapshot.profile, snapshot.queue, snapshot.sync.reachability, syncNow]);
+  }, [flush, loading, snapshot.profile, snapshot.queue, snapshot.sync.reachability]);
 
   const pairedDeviceId = snapshot.profile?.deviceId ?? null;
   useEffect(() => {
     if (loading || !pairedDeviceId) return;
-    const refreshAndFlush = () => {
-      void refresh().then(() => syncNow()).catch((cause) => setError(normalizeError(cause)));
+    // Reads only. Work that waits is sent by the effect above when it was
+    // queued with the node present, and by the person in every other case.
+    const readAgain = () => {
+      void refresh().catch((cause) => setError(normalizeError(cause)));
     };
-    refreshAndFlush();
-    const timer = setInterval(refreshAndFlush, 60_000);
+    readAgain();
+    const timer = setInterval(readAgain, 60_000);
     const appState = AppState.addEventListener('change', (state) => {
-      if (state === 'active') refreshAndFlush();
+      if (state === 'active') readAgain();
     });
     const network = NetInfo.addEventListener((state) => {
-      if (state.isConnected === true) refreshAndFlush();
+      if (state.isConnected === true) readAgain();
     });
     return () => {
       clearInterval(timer);
       appState.remove();
       network();
     };
-  }, [loading, pairedDeviceId, refresh, syncNow]);
+  }, [loading, pairedDeviceId, refresh]);
 
   const pairDemo = useCallback(async () => {
     const profile = createDemoProfile();
+    await offlineCache.open(profile.deviceId).catch((cause) => setError(normalizeError(cause)));
     transportRef.current = new DemoNodeTransport();
     forcedDemoOfflineRef.current = false;
     commit(() => ({
@@ -368,7 +398,7 @@ export function AppProvider({
     }));
     await configureLocalNotifications().catch(() => false);
     await refresh();
-  }, [commit, refresh]);
+  }, [commit, offlineCache, refresh]);
 
   const pairRemote = useCallback(
     async (input: {
@@ -387,6 +417,7 @@ export function AppProvider({
         input.allowUnpinnedDevelopmentTransport,
       );
       await vault.saveDeviceSecret(result.accepted.device_id, result.accepted.device_secret);
+      await offlineCache.open(result.accepted.device_id).catch((cause) => setError(normalizeError(cause)));
       transportRef.current = new RemoteNodeTransport(
         result.profile,
         result.accepted.device_secret,
@@ -406,7 +437,7 @@ export function AppProvider({
       await configureLocalNotifications().catch(() => false);
       await refresh();
     },
-    [commit, httpClientFactory, refresh, vault],
+    [commit, httpClientFactory, offlineCache, refresh, vault],
   );
 
   const sendMessage = useCallback(
@@ -417,8 +448,11 @@ export function AppProvider({
       const clean = text.trim();
       if (!clean) return;
       if (current.sync.reachability !== 'online') {
+        // The bubble and its queue item share one id, so that the chat can show
+        // the prompt as waiting for exactly as long as it waits.
+        const queueId = id('queue');
         const queuedMessage: ChatMessage = {
-          id: id('message'),
+          id: queueId,
           sessionId,
           role: 'user',
           text: clean,
@@ -426,12 +460,13 @@ export function AppProvider({
           delivery: 'queued',
         };
         const queueItem: QueueItem = {
-          id: id('queue'),
+          id: queueId,
           payload: { kind: 'chat', sessionId, text: clean },
           requiredCapability: 'chat',
           createdAtMs: Date.now(),
           state: 'queued',
           attempts: 0,
+          held: true,
         };
         commit((value) => ({
           ...value,
@@ -440,7 +475,7 @@ export function AppProvider({
             [sessionId]: [...(value.messages[sessionId] ?? []), queuedMessage],
           },
           queue: [...value.queue, queueItem],
-          sync: { ...value.sync, state: 'blocked', message: 'Prompt queued until node is reachable' },
+          sync: { ...value.sync, state: 'blocked', message: 'Prompt queued · it waits for you to send it' },
         }));
         return;
       }
@@ -524,6 +559,7 @@ export function AppProvider({
           createdAtMs: Date.now(),
           state: 'queued',
           attempts: 0,
+          held: true,
         };
         commit((value) => ({ ...value, queue: [...value.queue, queueItem] }));
         return;
@@ -548,28 +584,30 @@ export function AppProvider({
     [commit],
   );
 
-  const loadRunEvents = useCallback(async (runId: string): Promise<RunEventSummary[]> => {
-    const current = snapshotRef.current;
-    if (!current.profile || !transportRef.current) throw new Error('Pair a node first.');
-    requireCapability(current.profile, 'view_events');
-    if (current.sync.reachability !== 'online') {
-      throw new Error('Run evidence is only refreshed while the paired node is online.');
-    }
-    return transportRef.current.listRunEvents(runId);
-  }, []);
+  const loadRunEvents = useCallback(
+    async (runId: string) => {
+      const current = snapshotRef.current;
+      if (!current.profile) throw new Error('Pair a node first.');
+      requireCapability(current.profile, 'view_events');
+      const reachable = current.sync.reachability === 'online' ? transportRef.current : null;
+      return readRunEvents(reachable, offlineCache, runId);
+    },
+    [offlineCache],
+  );
 
   const fetchArtifact = useCallback(
-    async (runId: string, artifactId: string): Promise<RemoteArtifact> => {
+    async (runId: string, artifactId: string) => {
       const current = snapshotRef.current;
-      if (!current.profile || !transportRef.current) throw new Error('Pair a node first.');
+      if (!current.profile) throw new Error('Pair a node first.');
       requireCapability(current.profile, 'read_artifacts');
-      if (current.sync.reachability !== 'online') {
-        throw new Error('Artifacts are not copied to mobile automatically. Reconnect to fetch this one.');
-      }
-      return transportRef.current.fetchArtifact(runId, artifactId);
+      const reachable = current.sync.reachability === 'online' ? transportRef.current : null;
+      return readArtifact(reachable, offlineCache, runId, artifactId);
     },
-    [],
+    [offlineCache],
   );
+
+  const offlineUsage = useCallback(() => offlineCache.usage(), [offlineCache]);
+  const deleteOfflineCopies = useCallback(() => offlineCache.wipe(), [offlineCache]);
 
   const cancelRun = useCallback(
     async (runId: string) => {
@@ -635,6 +673,7 @@ export function AppProvider({
         createdAtMs: Date.now(),
         state: 'queued',
         attempts: 0,
+        held: current.sync.reachability !== 'online',
       };
       commit((value) => ({
         ...value,
@@ -645,7 +684,7 @@ export function AppProvider({
           message:
             value.sync.reachability === 'online'
               ? 'Capture queued for synchronization'
-              : 'Capture saved offline',
+              : 'Capture saved on this phone · it waits for you to send it',
         },
       }));
     },
@@ -655,8 +694,7 @@ export function AppProvider({
   const clearQueue = useCallback(
     () =>
       commit((current) => ({
-        ...current,
-        queue: [],
+        ...withQueue(current, []),
         sync: { ...current.sync, state: 'idle', message: 'Queued work cleared' },
       })),
     [commit],
@@ -664,51 +702,50 @@ export function AppProvider({
 
   const removeQueueItem = useCallback(
     (queueId: string) =>
-      commit((current) => ({
-        ...current,
-        queue: current.queue.filter((item) => item.id !== queueId),
-      })),
+      commit((current) => withQueue(current, current.queue.filter((item) => item.id !== queueId))),
     [commit],
   );
 
   const unpair = useCallback(async () => {
     const current = snapshotRef.current;
     let remoteRevoked = current.profile?.mode !== 'remote';
-    let revokeWarning: string | null = null;
+    const warnings: string[] = [];
     if (transportRef.current && current.sync.reachability === 'online') {
       try {
         await transportRef.current.revokeDevice();
         remoteRevoked = true;
       } catch (cause) {
-        revokeWarning = `The local credential was deleted, but the node did not confirm remote revocation (${normalizeError(cause)}). Revoke device ${current.profile?.deviceId ?? 'unknown'} from the node before treating it as removed.`;
+        warnings.push(`The local credential was deleted, but the node did not confirm remote revocation (${normalizeError(cause)}). Revoke device ${current.profile?.deviceId ?? 'unknown'} from the node before treating it as removed.`);
       }
     } else if (current.profile?.mode === 'remote') {
-      revokeWarning = `The local credential was deleted while offline. Revoke device ${current.profile.deviceId} from the node before treating it as removed.`;
+      warnings.push(`The local credential was deleted while offline. Revoke device ${current.profile.deviceId} from the node before treating it as removed.`);
     }
+    // First, so that nothing which is still on its way can be written again.
+    transportRef.current = null;
+    // Copies that cannot be deleted now must not keep the credential here too.
+    await offlineCache.close().catch((cause: unknown) => {
+      warnings.push(`Saved copies could not be deleted (${normalizeError(cause)}). The app deletes them when it starts the next time.`);
+    });
     if (current.profile?.mode === 'remote') {
       await vault.removeDeviceSecret(current.profile.deviceId);
     }
-    transportRef.current = null;
     await localStore.clear();
     commit(() => initialSnapshot);
-    if (revokeWarning) setError(revokeWarning);
+    if (warnings.length > 0) setError(warnings.join(' '));
     return { remoteRevoked };
-  }, [commit, localStore, vault]);
+  }, [commit, localStore, offlineCache, vault]);
 
   const setDemoConnectivity = useCallback(
     (online: boolean) => {
       if (snapshotRef.current.profile?.mode !== 'demo') return;
       forcedDemoOfflineRef.current = !online;
-      commit((current) => ({
-        ...current,
-        sync: {
-          reachability: online ? 'online' : 'offline',
-          state: online ? 'idle' : current.queue.length ? 'blocked' : 'idle',
-          message: online ? 'Demo node online' : 'Demo node offline · work stays local',
-        },
-      }));
+      if (!online) {
+        commit((current) => goneOffline(current, 'Demo node offline · work stays local'));
+        return;
+      }
+      void refresh().catch((cause) => setError(normalizeError(cause)));
     },
-    [commit],
+    [commit, refresh],
   );
 
   const setNotificationPreference = useCallback(
@@ -737,6 +774,8 @@ export function AppProvider({
       launchWorkflow,
       loadRunEvents,
       fetchArtifact,
+      offlineUsage,
+      deleteOfflineCopies,
       cancelRun,
       engageKillSwitch,
       addCapture,
@@ -751,10 +790,12 @@ export function AppProvider({
       addCapture,
       clearQueue,
       decideApproval,
+      deleteOfflineCopies,
       engageKillSwitch,
       fetchArtifact,
       launchWorkflow,
       loadRunEvents,
+      offlineUsage,
       pairDemo,
       pairRemote,
       refresh,

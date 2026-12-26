@@ -189,6 +189,9 @@ export interface QueueItem {
   state: 'queued' | 'syncing' | 'failed';
   attempts: number;
   lastError?: string;
+  /** Waits for the person to send it. Set on everything that was queued while
+   * the node was away, so that a reconnect never runs it silently. */
+  held?: boolean;
 }
 
 export interface SyncSnapshot {
@@ -207,6 +210,31 @@ export interface AuditReceipt {
   resultId?: string;
 }
 
+/** When the node last confirmed each list. A list whose own time is older than
+ * `refreshedAtMs` failed to load in the last refresh and is therefore stale,
+ * even while the node is reachable. */
+export interface ListFreshness {
+  refreshedAtMs?: number;
+  runsAtMs?: number;
+  approvalsAtMs?: number;
+  sessionsAtMs?: number;
+  workflowsAtMs?: number;
+  messagesAtMs: Record<string, number>;
+}
+
+export type KeepResult = 'kept' | 'too_large' | 'credential' | 'unavailable';
+
+/** Something read from the node, or the copy of it that this phone kept. */
+export interface SavedCopy<T> {
+  value: T;
+  /** When the node returned it. */
+  asOfMs: number;
+  /** True when it came from this phone instead of the node. */
+  stale: boolean;
+  /** Whether it can be read again without the node. */
+  offline: KeepResult;
+}
+
 export interface AppSnapshot {
   profile: NodeProfile | null;
   sessions: SessionSummary[];
@@ -218,4 +246,5 @@ export interface AppSnapshot {
   queue: QueueItem[];
   audit: AuditReceipt[];
   sync: SyncSnapshot;
+  freshness: ListFreshness;
 }

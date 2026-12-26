@@ -4,9 +4,10 @@ import { Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AlertTriangle, FileText, RefreshCw, ShieldAlert, Square, Workflow } from 'lucide-react-native';
 
 import { colors, radius, spacing, typography } from '../design/tokens';
-import { ApprovalDecision, ApprovalRequest, RemoteArtifact, RunEventSummary, RunSummary } from '../domain/types';
+import { AppSnapshot, ApprovalDecision, ApprovalRequest, RemoteArtifact, RunEventSummary, RunSummary, SavedCopy } from '../domain/types';
+import { copyFreshness, listFreshness } from '../services/offlineState';
 import { useApp } from '../state/AppProvider';
-import { ActionButton, Badge, Card, EmptyState, Header, InlineError, Screen, SectionTitle, uiStyles } from '../ui/components';
+import { ActionButton, Badge, Card, EmptyState, Header, InlineError, Screen, SectionTitle, StaleNotice, uiStyles } from '../ui/components';
 
 function runTone(status: RunSummary['status']): 'neutral' | 'protected' | 'warning' | 'danger' | 'primary' {
   if (status === 'completed') return 'protected';
@@ -28,10 +29,12 @@ export function TasksScreen() {
   const { snapshot, actions } = useApp();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [eventsByRun, setEventsByRun] = useState<Record<string, RunEventSummary[]>>({});
+  const [eventsByRun, setEventsByRun] = useState<Record<string, SavedCopy<RunEventSummary[]>>>({});
   const [openRunId, setOpenRunId] = useState<string | null>(null);
-  const [artifact, setArtifact] = useState<RemoteArtifact | null>(null);
+  const [artifact, setArtifact] = useState<SavedCopy<RemoteArtifact> | null>(null);
   const pendingApprovals = snapshot.approvals.filter((item) => item.state === 'pending');
+  const { reachability } = snapshot.sync;
+  const online = reachability === 'online';
 
   async function decide(approval: ApprovalRequest, decision: ApprovalDecision) {
     setBusy(`approval:${approval.requestId}`);
@@ -65,7 +68,7 @@ export function TasksScreen() {
     }
     setOpenRunId(run.runId);
     setArtifact(null);
-    if (eventsByRun[run.runId]) return;
+    // Read again every time: what was loaded before stays on screen meanwhile.
     setBusy(`events:${run.runId}`);
     setError(null);
     try {
@@ -128,6 +131,11 @@ export function TasksScreen() {
         <SectionTitle>Approvals</SectionTitle>
         <Badge tone={pendingApprovals.length ? 'warning' : 'protected'}>{pendingApprovals.length} waiting</Badge>
       </View>
+      <StaleNotice
+        view={listFreshness(snapshot, 'approvals')}
+        reachability={reachability}
+        {...(online ? {} : { detail: 'An answer needs the node and is never queued.' })}
+      />
       {pendingApprovals.length === 0 ? (
         <EmptyState title="Nothing needs approval" detail="New permission waits appear here after a refresh and can also trigger a local notification." />
       ) : pendingApprovals.map((approval) => (
@@ -139,9 +147,9 @@ export function TasksScreen() {
           <Text style={uiStyles.muted}>{approval.detail}</Text>
           <Text selectable style={uiStyles.mono}>{approval.operationSha256}</Text>
           <View style={uiStyles.row}>
-            <ActionButton label="Allow once" onPress={() => confirmApproval(approval, 'allow_once')} busy={busy === `approval:${approval.requestId}`} />
-            <ActionButton label="Allow for run" tone="secondary" onPress={() => confirmApproval(approval, 'allow_for_run')} disabled={busy !== null} />
-            <ActionButton label="Deny" tone="danger" onPress={() => confirmApproval(approval, 'deny')} disabled={busy !== null} />
+            <ActionButton label="Allow once" onPress={() => confirmApproval(approval, 'allow_once')} busy={busy === `approval:${approval.requestId}`} disabled={!online} />
+            <ActionButton label="Allow for run" tone="secondary" onPress={() => confirmApproval(approval, 'allow_for_run')} disabled={!online || busy !== null} />
+            <ActionButton label="Deny" tone="danger" onPress={() => confirmApproval(approval, 'deny')} disabled={!online || busy !== null} />
           </View>
         </Card>
       ))}
@@ -150,11 +158,13 @@ export function TasksScreen() {
         <SectionTitle>Runs</SectionTitle>
         <ActionButton label="Refresh" tone="ghost" icon={<RefreshCw color={colors.text} size={16} />} onPress={() => void actions.refresh()} />
       </View>
+      <StaleNotice view={listFreshness(snapshot, 'runs')} reachability={reachability} />
       {snapshot.runs.length === 0 ? (
         <EmptyState title="No visible runs" detail="The pairing invitation may be limited to exact run or workspace identifiers. Out-of-scope runs are intentionally invisible." />
       ) : snapshot.runs.map((run) => {
         const open = openRunId === run.runId;
-        const events = eventsByRun[run.runId] ?? [];
+        const timeline = eventsByRun[run.runId];
+        const events = timeline?.value ?? [];
         const canCancel = ['queued', 'running', 'waiting_approval', 'paused'].includes(run.status);
         return (
           <Card key={run.runId}>
@@ -168,6 +178,7 @@ export function TasksScreen() {
             {open ? (
               <View style={styles.detail}>
                 {busy === `events:${run.runId}` ? <Text style={uiStyles.muted}>Loading verified event history…</Text> : null}
+                {timeline ? <StaleNotice view={copyFreshness(snapshot, timeline)} reachability={reachability} /> : null}
                 {events.map((event) => {
                   const artifactId = event.type === 'artifact_added' && typeof event.payload.artifact_id === 'string' ? event.payload.artifact_id : null;
                   return (
@@ -182,10 +193,10 @@ export function TasksScreen() {
                     </View>
                   );
                 })}
-                {events.length === 0 && busy !== `events:${run.runId}` ? <Text style={uiStyles.muted}>No event rows were returned for this run.</Text> : null}
-                {artifact?.runId === run.runId ? <ArtifactPreview artifact={artifact} /> : null}
+                {events.length === 0 && busy !== `events:${run.runId}` ? <Text style={uiStyles.muted}>{timeline ? 'No event rows were returned for this run.' : 'This timeline is not among the copies on this phone.'}</Text> : null}
+                {artifact?.value.runId === run.runId ? <ArtifactPreview copy={artifact} snapshot={snapshot} /> : null}
                 {canCancel && snapshot.profile?.capabilities.includes('cancel') ? (
-                  <ActionButton label="Cancel run" tone="danger" icon={<Square color={colors.white} size={15} />} onPress={() => confirmCancel(run)} busy={busy === `cancel:${run.runId}`} />
+                  <ActionButton label="Cancel run" tone="danger" icon={<Square color={colors.white} size={15} />} onPress={() => confirmCancel(run)} busy={busy === `cancel:${run.runId}`} disabled={!online} />
                 ) : null}
               </View>
             ) : null}
@@ -194,6 +205,13 @@ export function TasksScreen() {
       })}
 
       <SectionTitle>Saved workflows</SectionTitle>
+      {snapshot.workflows.length > 0 ? (
+        <StaleNotice
+          view={listFreshness(snapshot, 'workflows')}
+          reachability={reachability}
+          {...(online ? {} : { detail: 'A start is put into the queue and waits for you to send it.' })}
+        />
+      ) : null}
       {!snapshot.profile?.capabilities.includes('run_workflows') ? (
         <Card tone="warning"><Text style={uiStyles.muted}>This pairing does not grant the mobile workflow extension.</Text></Card>
       ) : snapshot.workflows.length === 0 ? (
@@ -210,7 +228,7 @@ export function TasksScreen() {
         <Card tone="danger">
           <View style={uiStyles.row}><AlertTriangle color={colors.danger} size={22} /><Text style={uiStyles.strong}>Node emergency stop</Text></View>
           <Text style={uiStyles.muted}>Cancels active runs and engages the node kill switch. The local node remains the final authority.</Text>
-          <ActionButton label="Emergency stop" tone="danger" onPress={confirmKill} busy={busy === 'kill'} />
+          <ActionButton label="Emergency stop" tone="danger" onPress={confirmKill} busy={busy === 'kill'} disabled={!online} />
         </Card>
       ) : null}
 
@@ -219,7 +237,15 @@ export function TasksScreen() {
   );
 }
 
-function ArtifactPreview({ artifact }: { artifact: RemoteArtifact }) {
+const OFFLINE_NOTE = {
+  kept: 'Kept on this phone for reading without the node.',
+  too_large: 'Too large to keep on this phone; reading it again needs the node.',
+  credential: 'Not kept on this phone, because it seems to contain a credential.',
+  unavailable: 'Not kept on this phone; reading it again needs the node.',
+} as const satisfies Record<SavedCopy<unknown>['offline'], string>;
+
+function ArtifactPreview({ copy, snapshot }: { copy: SavedCopy<RemoteArtifact>; snapshot: AppSnapshot }) {
+  const artifact = copy.value;
   const text = artifact.mediaType.startsWith('text/') || artifact.mediaType.includes('json') ? utf8(artifact.contentBase64) : null;
   return (
     <Card tone="protected">
@@ -229,6 +255,8 @@ function ArtifactPreview({ artifact }: { artifact: RemoteArtifact }) {
       </View>
       <Text selectable style={uiStyles.mono}>{artifact.contentSha256}</Text>
       <Text style={uiStyles.caption}>{artifact.mediaType} · {artifact.sizeBytes.toLocaleString()} bytes</Text>
+      <StaleNotice view={copyFreshness(snapshot, copy)} reachability={snapshot.sync.reachability} />
+      {copy.stale ? null : <Text style={uiStyles.caption}>{OFFLINE_NOTE[copy.offline]}</Text>}
       {artifact.mediaType.startsWith('image/') ? (
         <Image accessibilityLabel={artifact.name} resizeMode="contain" source={{ uri: `data:${artifact.mediaType};base64,${artifact.contentBase64}` }} style={styles.artifactImage} />
       ) : text !== null ? (

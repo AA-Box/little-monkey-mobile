@@ -46,3 +46,21 @@ export class RemoteFeatureUnavailableError extends Error {
     this.name = 'RemoteFeatureUnavailableError';
   }
 }
+
+/** No answer arrived. Only this error may be replaced by a saved copy: a node
+ * that answered with a refusal, or with content that failed its digest check,
+ * must be shown as exactly that. */
+export class NodeUnreachableError extends Error {
+  constructor(detail: string) {
+    super(`The node did not answer. ${detail}`);
+    this.name = 'NodeUnreachableError';
+  }
+}
+
+/** The node answered that this phone is no longer paired. */
+export class DeviceRevokedError extends Error {
+  constructor() {
+    super('This phone was removed on the node. Unpair it here, then pair again if you still need it.');
+    this.name = 'DeviceRevokedError';
+  }
+}

@@ -15,8 +15,15 @@ import {
   SessionSummary,
 } from '../domain/types';
 import { bytesToUrlSafeBase64, sha256Hex, signCanonicalRequest } from './crypto';
-import { HttpResponse, PinnedHttpClient } from './http';
-import { NodeTransport, PairingResult, RemoteFeatureUnavailableError } from './transport';
+import { verifiedArtifactBytes } from './artifacts';
+import { HttpResponse, PinnedHttpClient, PinningUnavailableError } from './http';
+import {
+  DeviceRevokedError,
+  NodeTransport,
+  NodeUnreachableError,
+  PairingResult,
+  RemoteFeatureUnavailableError,
+} from './transport';
 import { parsePairAcceptResponse, parsePairingInvitation } from './validation';
 
 type JsonObject = Record<string, unknown>;
@@ -194,24 +201,33 @@ export class RemoteNodeTransport implements NodeTransport {
           if (response.status === 404 || response.status === 501) {
             throw new RemoteFeatureUnavailableError(pathAndQuery);
           }
+          if (response.status === 401 && /device is revoked/i.test(errorMessage(response))) {
+            throw new DeviceRevokedError();
+          }
           throw new RemoteApiError(response.status, errorMessage(response));
         }
         return response.body;
       } catch (error) {
-        if (error instanceof RemoteApiError || error instanceof RemoteFeatureUnavailableError) {
+        if (
+          error instanceof RemoteApiError ||
+          error instanceof RemoteFeatureUnavailableError ||
+          error instanceof DeviceRevokedError ||
+          error instanceof PinningUnavailableError
+        ) {
           throw error;
         }
         lastError = error;
       }
     }
-    throw lastError instanceof Error ? lastError : new Error('Remote node is unreachable.');
+    throw new NodeUnreachableError(lastError instanceof Error ? lastError.message : '');
   }
 
   async checkHealth(): Promise<boolean> {
     try {
       await this.call('GET', '/v1/remote/runs');
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof DeviceRevokedError) throw error;
       return false;
     }
   }
@@ -317,18 +333,7 @@ export class RemoteNodeTransport implements NodeTransport {
     if (artifact.artifactId !== artifactId || artifact.runId !== runId) {
       throw new Error('Remote artifact identity does not match the requested run.');
     }
-    if (!/^[a-f0-9]{64}$/.test(artifact.contentSha256) || artifact.contentBase64.length === 0) {
-      throw new Error('Remote artifact response is incomplete.');
-    }
-    let bytes: Uint8Array;
-    try {
-      bytes = toByteArray(artifact.contentBase64);
-    } catch {
-      throw new Error('Remote artifact content is not valid base64.');
-    }
-    if (bytes.length !== artifact.sizeBytes || sha256Hex(bytes) !== artifact.contentSha256) {
-      throw new Error('Remote artifact failed end-to-end digest verification.');
-    }
+    verifiedArtifactBytes(artifact);
     return artifact;
   }
 
