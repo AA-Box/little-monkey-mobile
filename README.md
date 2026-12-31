@@ -116,11 +116,11 @@ Everybody can read the runs of this repository, with their logs and files. So `r
 
 It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the rest on your computer, without a Mac: the private key, the certificate, the profile and the six secrets. Run these commands in a checkout of that repository. If your login belongs to several teams, first choose the right one at the top right of App Store Connect; the helper changes nothing in another.
 
-1. **Admin key.** In App Store Connect under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Admin** and download it. Only this role may make certificates. It is needed for a minute and never becomes a secret.
+1. **Admin key.** In App Store Connect under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Admin** and download it. The command below takes the newest key from the download folder. Only this role may make certificates. It is needed for a minute and never becomes a secret.
 
    ```sh
    python3 scripts/ios_release.py prepare
-   mv ~/Downloads/AuthKey_*.p8 ~/little-monkey-ios-keys/admin/
+   mv "$(ls -t ~/Downloads/AuthKey_*.p8 | head -n 1)" ~/little-monkey-ios-keys/admin/
    python3 scripts/ios_release.py get
    ```
 
@@ -129,7 +129,7 @@ It needs a paid membership in the [Apple Developer Program](https://developer.ap
 2. **Developer key.** Make a second team key there with the role **Developer**, which can upload but not publish, and download it.
 
    ```sh
-   mv ~/Downloads/AuthKey_*.p8 ~/little-monkey-ios-keys/upload/
+   mv "$(ls -t ~/Downloads/AuthKey_*.p8 | head -n 1)" ~/little-monkey-ios-keys/upload/
    ```
 
 3. **App.** Under [Apps](https://appstoreconnect.apple.com/apps) add a new app for iOS with the bundle ID `app.littlemonkey.mobile`, which step 1 has registered. Its name has to be free in the App Store; the SKU can be any text.
