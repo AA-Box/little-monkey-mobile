@@ -51,7 +51,8 @@
     "@expo/fingerprint": {
       "minimatch": "^11.0.8"
     },
-    "css-select": "^7.0.0"
+    "css-select": "^7.0.0",
+    "glob@^14.0.0": "^15.0.20"
   },
   "scripts": {
     "start": "expo start",
