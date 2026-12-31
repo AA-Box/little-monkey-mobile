@@ -142,30 +142,45 @@ It needs these, once:
 
 ### iOS
 
-The private repository signs the iOS app and uploads it to Apple, but only when you start it. It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the rest on your computer, without a Mac: the private key, the certificate, the profile and the six secrets. Run these commands in a checkout of that repository. If your login belongs to several teams, first choose the right one at the top right of App Store Connect; the helper changes nothing in another.
+The private repository signs the iOS app and uploads it to Apple, but only when you start it. It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the private key, checks what comes from Apple and sets the six secrets, on your computer and without a Mac. Run these commands in a checkout of that repository. If your login belongs to several teams, first choose the right one at the top right of both websites.
 
-1. **Admin key.** In App Store Connect under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Admin** and download it. The command below takes the newest key from the download folder. Only this role may make certificates. It is needed for a minute and never becomes a secret.
+1. **Private key.** This makes the folder `~/little-monkey-ios-keys`, which only you can read, with the private key and the request for the certificate:
 
    ```sh
    python3 scripts/ios_release.py prepare
-   mv "$(ls -t ~/Downloads/AuthKey_*.p8 | head -n 1)" ~/little-monkey-ios-keys/admin/
-   python3 scripts/ios_release.py get
    ```
 
-   It asks for the issuer ID, which stands above the list of keys. Afterwards **revoke this Admin key** on the same page.
+2. **Certificate and profile.** On Apple's website for developers:
 
-2. **Developer key.** Make a second team key there with the role **Developer**, which can upload but not publish, and download it.
+   1. Register an [App ID](https://developer.apple.com/account/resources/identifiers/add/bundleId) with the explicit bundle ID `app.littlemonkey.mobile`. It needs no capability.
+   2. Make a [certificate](https://developer.apple.com/account/resources/certificates/add) of the type **Apple Distribution**. Upload `~/little-monkey-ios-keys/distribution.csr` when it asks for a request, and download the certificate.
+   3. Make a [profile](https://developer.apple.com/account/resources/profiles/add) of the type **App Store Connect** for this App ID and this certificate, and download it.
+
+   Move both files into the folder. If your browser saves downloads somewhere else than in `~/Downloads`, change the path:
+
+   ```sh
+   mv "$(ls -t ~/Downloads/*.cer | head -n 1)" "$(ls -t ~/Downloads/*.mobileprovision | head -n 1)" ~/little-monkey-ios-keys/
+   ```
+
+3. **App.** In App Store Connect under [Apps](https://appstoreconnect.apple.com/apps) add a new app for iOS with this bundle ID. Its name has to be free in the App Store; the SKU can be any text.
+4. **Developer key.** Under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Developer**, which can upload but not publish, and download it.
 
    ```sh
    mv "$(ls -t ~/Downloads/AuthKey_*.p8 | head -n 1)" ~/little-monkey-ios-keys/upload/
    ```
 
-3. **App.** Under [Apps](https://appstoreconnect.apple.com/apps) add a new app for iOS with the bundle ID `app.littlemonkey.mobile`, which step 1 has registered. Its name has to be free in the App Store; the SKU can be any text.
-4. **Secrets.** This checks that everything fits together, and stops if the repository is not private:
+5. **Secrets.** This checks that everything fits together, and stops if the repository is not private. It asks for the issuer ID, which stands above the list of keys:
 
    ```sh
    python3 scripts/ios_release.py set
    ```
+
+Instead of step 2, the helper can make the App ID, the certificate and the profile by itself. For that it needs a team key with the role **Admin**, because no weaker one may make certificates. The key never becomes a secret. **Revoke it** on the same page afterwards:
+
+```sh
+mv "$(ls -t ~/Downloads/AuthKey_*.p8 | head -n 1)" ~/little-monkey-ios-keys/admin/
+python3 scripts/ios_release.py get
+```
 
 For each release, once `release.yml` has built the version on `main`:
 
