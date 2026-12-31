@@ -96,6 +96,8 @@ npm run export:android
 
 Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (build with the native module and run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
 
+The iOS app is built with Xcode 27, on GitHub with the image `xcode-27`. An app that was made with it starts on iOS 27 only if it uses the scenes of UIKit, which Expo SDK 57 does not do by itself. `enableSceneSupport` in `app.json` turns that on ([Expo's guide](https://github.com/expo/fyi/blob/main/ios-scene-lifecycle.md#staying-on-sdk-57-with-xcode-27)). From SDK 58 on Expo always uses scenes; then remove the option, and with it the package `expo-build-properties`.
+
 ## Releasing
 
 The workflow `release.yml` looks at every change of `main`. When `version` in `app.json` has no release yet, it runs `npm run validate`, builds both apps, and signs the Android app and publishes it as a release with that version. So a new version number is what makes a release. Pull requests that change the workflow get a test APK instead, signed with a key that exists only for that run.
@@ -112,7 +114,7 @@ gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile
 
 ### iOS
 
-Everybody can read the runs of this repository, with their logs and files. So `release.yml` only builds the iOS app here, without a signature. The private repository [little-monkey-mobile-release](https://github.com/AA-Box/little-monkey-mobile-release) holds the keys for Apple, signs the app and uploads it. **Never add these keys to this repository.**
+Everybody can read the runs of this repository, with their logs and files. So `release.yml` only builds the iOS app here, without a signature. It uses Xcode 27, because from April 2027 Apple refuses apps that were made with an older one. The private repository [little-monkey-mobile-release](https://github.com/AA-Box/little-monkey-mobile-release) holds the keys for Apple, signs the app and uploads it. **Never add these keys to this repository.**
 
 It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the rest on your computer, without a Mac: the private key, the certificate, the profile and the six secrets. Run these commands in a checkout of that repository. If your login belongs to several teams, first choose the right one at the top right of App Store Connect; the helper changes nothing in another.
 
