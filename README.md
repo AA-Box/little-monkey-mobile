@@ -114,55 +114,45 @@ gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile
 
 Everybody can read the runs of this repository, with their logs and files. So `release.yml` only builds the iOS app here, without a signature. The private repository [little-monkey-mobile-release](https://github.com/AA-Box/little-monkey-mobile-release) holds the keys for Apple, signs the app and uploads it. **Never add these keys to this repository.**
 
-It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/) and six secrets. None of the steps needs a Mac. Do them in a folder outside this repository; `gh secret set` asks for a value that is not in the command.
+It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the rest on your computer, without a Mac: the private key, the certificate, the profile and the six secrets. Run these commands in a checkout of that repository.
 
-1. **Certificate.** Make a key and a request:
-
-   ```sh
-   openssl req -new -newkey rsa:2048 -nodes -keyout little-monkey-ios.key -out little-monkey-ios.csr -subj "/CN=Little Monkey"
-   ```
-
-   Under [Certificates](https://developer.apple.com/account/resources/certificates/add) choose **Apple Distribution**, upload `little-monkey-ios.csr` and download `distribution.cer`. Then put both into one file. OpenSSL asks for a new password, which is the second secret:
+1. **Admin key.** In App Store Connect under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Admin** and download it. Only this role may make certificates. It is needed for a minute and never becomes a secret.
 
    ```sh
-   openssl x509 -inform DER -in distribution.cer -out distribution.pem
-   openssl pkcs12 -export -inkey little-monkey-ios.key -in distribution.pem -out little-monkey-ios.p12
-   base64 -w0 little-monkey-ios.p12 | gh secret set IOS_CERTIFICATE_BASE64 --repo AA-Box/little-monkey-mobile-release
-   gh secret set IOS_CERTIFICATE_PASSWORD --repo AA-Box/little-monkey-mobile-release
+   python3 scripts/ios_release.py prepare
+   mv ~/Downloads/AuthKey_*.p8 ~/little-monkey-ios-keys/admin/
+   python3 scripts/ios_release.py get
    ```
 
-2. **App ID.** Under [Identifiers](https://developer.apple.com/account/resources/identifiers/add/bundleId) register an app with the explicit bundle ID `app.littlemonkey.mobile`. It needs no capability.
-3. **Profile.** Under [Profiles](https://developer.apple.com/account/resources/profiles/add) choose **App Store Connect** below *Distribution*, then the App ID and the certificate, and download the file:
+   It asks for the issuer ID, which stands above the list of keys. Afterwards **revoke the Admin key** on the same page.
+
+2. **Developer key.** Make a second team key there with the role **Developer**, which can upload but not publish, and download it.
 
    ```sh
-   base64 -w0 *.mobileprovision | gh secret set IOS_PROFILE_BASE64 --repo AA-Box/little-monkey-mobile-release
+   mv ~/Downloads/AuthKey_*.p8 ~/little-monkey-ios-keys/upload/
    ```
 
-4. **App.** In [App Store Connect](https://appstoreconnect.apple.com/apps) add a new app for iOS with this bundle ID. Its name has to be free in the App Store; the SKU can be any text.
-5. **Key for the upload.** In App Store Connect under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Developer**, which can upload but not publish. The `.p8` file can be downloaded once. The page also shows the key ID and, above the list, the issuer ID:
+3. **App.** Under [Apps](https://appstoreconnect.apple.com/apps) add a new app for iOS with the bundle ID `app.littlemonkey.mobile`, which step 1 has registered. Its name has to be free in the App Store; the SKU can be any text.
+4. **Secrets.** This checks that everything fits together, and stops if the repository is not private:
 
    ```sh
-   gh secret set APP_STORE_CONNECT_KEY --repo AA-Box/little-monkey-mobile-release < AuthKey_XXXXXXXXXX.p8
-   gh secret set APP_STORE_CONNECT_KEY_ID --repo AA-Box/little-monkey-mobile-release
-   gh secret set APP_STORE_CONNECT_ISSUER_ID --repo AA-Box/little-monkey-mobile-release
+   python3 scripts/ios_release.py set
    ```
 
-Once `release.yml` has built a version on `main`, start the private workflow. `check` signs the app and lets Apple look at it without uploading it, `upload` also puts it into App Store Connect:
+For each release, once `release.yml` has built the version on `main`:
 
 ```sh
-gh workflow run release.yml --repo AA-Box/little-monkey-mobile-release -f mode=check
-gh workflow run release.yml --repo AA-Box/little-monkey-mobile-release -f mode=upload
+python3 scripts/ios_release.py sign check
+python3 scripts/ios_release.py sign upload
 ```
 
-It takes the newest iOS app of `main`, which is kept for 30 days. For a version that Android already has, or to upload one again, build a new one first:
+`check` signs the app and lets Apple look at it without uploading it. `upload` asks first, puts it into App Store Connect and ends when Apple has processed it, which can take half an hour. Both take the newest iOS app of `main`, which is kept for 30 days. If there is none, for example because Android already has this version, they offer to build it. Apple takes every build number only once, so uploading the same version again needs a new build:
 
 ```sh
 gh workflow run release.yml --repo AA-Box/little-monkey-mobile --ref main -f ios=true
 ```
 
-An upload ends when Apple has processed the build, which can take half an hour. Each build has the number of the run that made it as build number, because Apple takes every number only once.
-
-The certificate and the profile are valid for a year. Afterwards repeat steps 1 and 3; unlike on Android, a new certificate can replace the old one. An app that is installed from the App Store does not notice.
+The certificate and the profile are valid for a year. Afterwards rename the folder `~/little-monkey-ios-keys` and repeat the steps; unlike on Android, a new certificate can replace the old one. An app that is installed from the App Store does not notice.
 
 **TestFlight.** An uploaded build can be tested without a review by up to 100 people who have a role in your App Store Connect team: add them to an internal group under **TestFlight**. A build stops working after 90 days. A public link for others needs a review of the first build.
 
