@@ -1,21 +1,23 @@
 name: Release
 
-# Puts the Android app into the releases of this repository and the iOS app into
-# App Store Connect, once for every new version in `app.json`. Neither waits for
-# the other. Anywhere but on `main` it makes the same two files with keys that
-# exist only for that run, and publishes nothing.
+# Puts the Android app into the releases of this repository, once for every new
+# version in `app.json`. Anywhere but on `main` it makes the same APK with a key
+# that exists only for that run, and publishes nothing.
+#
+# For iOS it only builds the app, without a signature. Everybody can read the
+# runs of this repository, so no key for Apple comes here: the private repository
+# `little-monkey-mobile-release` signs the app and uploads it.
 on:
   push:
     branches: [main]
   pull_request:
     paths:
       - .github/workflows/release.yml
-      - scripts/*-ios.*
       - plugins/**
   workflow_dispatch:
     inputs:
       ios:
-        description: On main, upload the iOS app even if its version is released already
+        description: On main, build the iOS app even if its version is released already
         type: boolean
         default: false
 
@@ -171,33 +173,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Not in `plan`, so that the Android app is released without these keys too.
-  ios-keys:
+  ios-build:
     needs: plan
     if: needs.plan.outputs.ios == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Look for the keys for Apple
-        if: github.ref == 'refs/heads/main'
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          MISSING: >-
-            ${{ secrets.IOS_CERTIFICATE_BASE64 == '' && 'IOS_CERTIFICATE_BASE64' || '' }}
-            ${{ secrets.IOS_CERTIFICATE_PASSWORD == '' && 'IOS_CERTIFICATE_PASSWORD' || '' }}
-            ${{ secrets.IOS_PROFILE_BASE64 == '' && 'IOS_PROFILE_BASE64' || '' }}
-            ${{ secrets.APP_STORE_CONNECT_KEY == '' && 'APP_STORE_CONNECT_KEY' || '' }}
-            ${{ secrets.APP_STORE_CONNECT_KEY_ID == '' && 'APP_STORE_CONNECT_KEY_ID' || '' }}
-            ${{ secrets.APP_STORE_CONNECT_ISSUER_ID == '' && 'APP_STORE_CONNECT_ISSUER_ID' || '' }}
-        run: |
-          missing="$(xargs <<< "$MISSING")"
-          if [ -n "$missing" ]; then
-            echo "::error::The iOS app $VERSION cannot be released. These secrets are missing: ${missing// /, }. The README tells how to add them, and how to start the iOS release afterwards."
-            exit 1
-          fi
-
-  ios-build:
-    needs: [plan, ios-keys]
     # Expo's core needs Swift 6.2, which comes with Xcode 26.
     runs-on: macos-26
     timeout-minutes: 90
@@ -247,69 +225,4 @@ jobs:
           name: unsigned-ios
           path: unsigned.tar.gz
           if-no-files-found: error
-          retention-days: 1
-
-  # A job of its own, like that for Android: no package runs next to the keys.
-  ios-release:
-    needs: [plan, ios-build]
-    runs-on: macos-26
-    timeout-minutes: 90
-    env:
-      IPA: little-monkey-${{ needs.plan.outputs.version }}${{ github.ref != 'refs/heads/main' && '-test' || '' }}.ipa
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: unsigned-ios
-      - run: tar -xzf unsigned.tar.gz
-      - name: Sign the app
-        env:
-          CERTIFICATE: ${{ github.ref == 'refs/heads/main' && secrets.IOS_CERTIFICATE_BASE64 || '' }}
-          PROFILE: ${{ github.ref == 'refs/heads/main' && secrets.IOS_PROFILE_BASE64 || '' }}
-          PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.IOS_CERTIFICATE_PASSWORD || 'only-for-this-run' }}
-        run: |
-          if [ "$ON_MAIN" != true ]; then
-            keys="$(mktemp -d)"
-            scripts/test-key-ios.sh "$keys" "$(jq -r .expo.ios.bundleIdentifier app.json)"
-            CERTIFICATE="$(base64 -i "$keys/key.p12")"
-            PROFILE="$(base64 -i "$keys/app.mobileprovision")"
-          fi
-          python3 scripts/sign-ios.py LittleMonkey.xcarchive LittleMonkey.entitlements "$IPA"
-      - name: Upload the app and wait until Apple has looked at it
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
-          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
-          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-        run: |
-          key="$RUNNER_TEMP/key.p8"
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$KEY" > "$key"
-          connect() { xcrun altool "$@" --api-key "$KEY_ID" --api-issuer "$ISSUER_ID" --p8-file-path "$key" 2>&1; }
-
-          # Some versions of altool end without an error when Apple refuses the
-          # app, so what it says counts as well.
-          if ! connect --upload-package "$IPA" | tee upload.log || ! grep -q 'UPLOAD SUCCEEDED' upload.log; then
-            echo "::error::App Store Connect did not take the app. The reason is above."
-            exit 1
-          fi
-          delivery="$(sed -n 's/.*Delivery UUID: *\([0-9A-Fa-f-]*\).*/\1/p' upload.log | head -n 1)"
-          if ! connect --build-status --delivery-id "$delivery" --wait | tee status.log || grep -Eqw 'INVALID|FAILED' status.log; then
-            echo "::error::The app was uploaded, but Apple could not process it. The reason is above, or in App Store Connect under TestFlight."
-            exit 1
-          elif grep -qw VALID status.log; then
-            echo "::notice::The app is in App Store Connect and can be tested with TestFlight."
-          else
-            echo "::warning::The app was uploaded. Look in App Store Connect under TestFlight whether it is ready."
-          fi
-      - name: Keep the test build
-        if: github.ref != 'refs/heads/main'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: test-ipa
-          path: ${{ env.IPA }}
-          if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 1 }}
