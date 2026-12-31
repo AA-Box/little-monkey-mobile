@@ -22,6 +22,7 @@
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundColor": "#fa4650"
       },
+      "allowBackup": false,
       "predictiveBackGestureEnabled": false,
       "package": "app.littlemonkey.mobile",
       "permissions": [
