@@ -1,5 +1,6 @@
 import { useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { randomUUID } from 'expo-crypto';
 import { ArrowDown, Camera, FileText, ImagePlus, Menu as MenuIcon, Mic, NotebookPen, SquarePen } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Keyboard, KeyboardAvoidingView, NativeScrollEvent, NativeSyntheticEvent, Pressable, Text, View } from 'react-native';
@@ -26,8 +27,7 @@ import { Live, Message } from './Message';
 const DEMO_PROMPTS = ['What can an answer look like?', 'Run the tests and tell me what fails'];
 
 function newChatId(): string {
-  const random = () => Math.random().toString(36).slice(2, 10);
-  return `chat-${Date.now().toString(36)}-${random()}${random()}`;
+  return `chat-${randomUUID()}`;
 }
 
 export function ChatScreen({ navigation, route }: NativeStackScreenProps<RootStack, 'Chat'>) {
