@@ -96,7 +96,7 @@ npm run export:android
 
 Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (build with the native module and run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
 
-The iOS app is built with Xcode 27, on GitHub with the image `xcode-27`, because from April 2027 Apple refuses apps that were made with an older one. An app that was made with it starts on iOS 27 only if it uses the scenes of UIKit, which Expo SDK 57 does not do by itself. `enableSceneSupport` in `app.json` turns that on ([Expo's guide](https://github.com/expo/fyi/blob/main/ios-scene-lifecycle.md#staying-on-sdk-57-with-xcode-27)). From SDK 58 on Expo always uses scenes; then remove the option, and with it the package `expo-build-properties`.
+The iOS app is built with Xcode 27, on GitHub with the image `xcode-27`, because from April 2027 Apple refuses apps that were made with an older one. An app that was made with it starts on iOS 27 only if it uses the scenes of UIKit, which Expo SDK 57 does not do by itself ([Expo's guide](https://github.com/expo/fyi/blob/main/ios-scene-lifecycle.md#staying-on-sdk-57-with-xcode-27)). `plugins/withScenes.js` turns that on. It also keeps the app from starting a second time when iOS has taken its scene away in the background, which [Expo does not do yet](https://github.com/expo/expo/issues/55145). From SDK 58 on Expo always uses scenes; then remove the package `expo-build-properties`, and once Expo has fixed that, the plugin and `SceneDelegate.swift` too.
 
 ## Releasing
 
@@ -183,7 +183,7 @@ src/
   storage/               Secure credential vault, local store, offline cache, storage security policy
   ui/                    Shared components, insets, markdown, drawer, sheet
 modules/pinned-http/     Native HTTPS that accepts only the paired certificate (Kotlin, Swift)
-plugins/                 Change of the generated iOS project (no push entitlement)
+plugins/                 Changes of the generated iOS project (no push entitlement, scenes)
 __tests__/               Chat, requests, pairing, storage, and sync engine tests
 android/, ios/           Native projects (generated via `expo prebuild`; gitignored)
 ```

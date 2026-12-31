@@ -48,14 +48,7 @@
     },
     "plugins": [
       "./plugins/withoutPushEntitlement",
-      [
-        "expo-build-properties",
-        {
-          "ios": {
-            "enableSceneSupport": true
-          }
-        }
-      ],
+      "./plugins/withScenes",
       [
         "expo-secure-store",
         {
