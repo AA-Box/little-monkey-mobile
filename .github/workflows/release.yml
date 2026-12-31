@@ -192,7 +192,7 @@ jobs:
         run: |
           missing="$(xargs <<< "$MISSING")"
           if [ -n "$missing" ]; then
-            echo "::error::The iOS app $VERSION cannot be released: ${missing// /, } is missing. The README tells how to add it, and how to start the iOS release afterwards."
+            echo "::error::The iOS app $VERSION cannot be released. These secrets are missing: ${missing// /, }. The README tells how to add them, and how to start the iOS release afterwards."
             exit 1
           fi
 

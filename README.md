@@ -92,13 +92,15 @@ npm run export:ios
 npm run export:android
 ```
 
-`npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. The Android part of the pinned connection has JUnit tests against a real TLS server in `modules/pinned-http/android/src/test`; they need no phone. The tests of its iOS part need a Mac: `python3 modules/pinned-http/ios/tests/run.py`. On GitHub, the workflow `native-apps.yml` runs both and builds the two apps whenever native code, packages or `app.json` change; it signs nothing. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, signing, and app-store submission remain release gates that require real devices and publisher credentials.
+`npm run validate` runs ESLint, TypeScript, and the protocol/storage/sync test suite. The Android part of the pinned connection has JUnit tests against a real TLS server in `modules/pinned-http/android/src/test`; they need no phone. The tests of its iOS part need a Mac: `python3 modules/pinned-http/ios/tests/run.py`. On GitHub, the workflow `native-apps.yml` runs both and builds the two apps whenever native code, packages or `app.json` change; it signs nothing. Expo exports prove both bundles can be generated; physical-device pairing, background notification behavior, pinned-certificate transport on each OS, and app-store submission remain release gates that require real devices and publisher credentials.
 
 Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (build with the native module and run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
 
 ## Releasing
 
-The workflow `release.yml` looks at every change of `main`. When `version` in `app.json` has no release yet, it runs `npm run validate`, builds the Android app, signs it and publishes it as a release with that version. So a new version number is what makes a release. Pull requests that change the workflow get a test APK instead, signed with a key that exists only for that run.
+The workflow `release.yml` looks at every change of `main`. When `version` in `app.json` has no release yet, it runs `npm run validate` and builds and signs both apps. The Android app is published as a release with that version, and the iOS app goes to App Store Connect. So a new version number is what makes a release. If the keys for Apple are missing, only the iOS part fails. Pull requests that change the workflow get a test APK and a test IPA instead, signed with keys that exist only for that run; no iPhone accepts the IPA.
+
+### Android
 
 It needs a signing key, once. Android accepts an update only when it is signed with the same key as the installed app, so keep the file and its password in a safe place outside this repository; nobody can replace them.
 
@@ -107,6 +109,57 @@ keytool -genkeypair -storetype PKCS12 -keystore little-monkey.p12 -alias little-
 base64 -w0 little-monkey.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo AA-Box/little-monkey-mobile
 gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile
 ```
+
+### iOS
+
+It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/) and six secrets. None of the steps needs a Mac. Do them in a folder outside this repository; `gh secret set` asks for a value that is not in the command.
+
+1. **Certificate.** Make a key and a request:
+
+   ```sh
+   openssl req -new -newkey rsa:2048 -nodes -keyout little-monkey-ios.key -out little-monkey-ios.csr -subj "/CN=Little Monkey"
+   ```
+
+   Under [Certificates](https://developer.apple.com/account/resources/certificates/add) choose **Apple Distribution**, upload `little-monkey-ios.csr` and download `distribution.cer`. Then put both into one file. OpenSSL asks for a new password, which is the second secret:
+
+   ```sh
+   openssl x509 -inform DER -in distribution.cer -out distribution.pem
+   openssl pkcs12 -export -inkey little-monkey-ios.key -in distribution.pem -out little-monkey-ios.p12
+   base64 -w0 little-monkey-ios.p12 | gh secret set IOS_CERTIFICATE_BASE64 --repo AA-Box/little-monkey-mobile
+   gh secret set IOS_CERTIFICATE_PASSWORD --repo AA-Box/little-monkey-mobile
+   ```
+
+2. **App ID.** Under [Identifiers](https://developer.apple.com/account/resources/identifiers/add/bundleId) register an app with the explicit bundle ID `app.littlemonkey.mobile`. It needs no capability.
+3. **Profile.** Under [Profiles](https://developer.apple.com/account/resources/profiles/add) choose **App Store Connect** below *Distribution*, then the App ID and the certificate, and download the file:
+
+   ```sh
+   base64 -w0 *.mobileprovision | gh secret set IOS_PROFILE_BASE64 --repo AA-Box/little-monkey-mobile
+   ```
+
+4. **App.** In [App Store Connect](https://appstoreconnect.apple.com/apps) add a new app for iOS with this bundle ID. Its name has to be free in the App Store; the SKU can be any text.
+5. **Key for the upload.** In App Store Connect under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Developer**, which can upload but not publish. The `.p8` file can be downloaded once. The page also shows the key ID and, above the list, the issuer ID:
+
+   ```sh
+   gh secret set APP_STORE_CONNECT_KEY --repo AA-Box/little-monkey-mobile < AuthKey_XXXXXXXXXX.p8
+   gh secret set APP_STORE_CONNECT_KEY_ID --repo AA-Box/little-monkey-mobile
+   gh secret set APP_STORE_CONNECT_ISSUER_ID --repo AA-Box/little-monkey-mobile
+   ```
+
+From then on, every new version goes to App Store Connect too. For a version that Android already has, or to upload one again, start it by hand:
+
+```sh
+gh workflow run release.yml --repo AA-Box/little-monkey-mobile --ref main -f ios=true
+```
+
+The run ends when Apple has processed the build, which can take half an hour. Each upload has the number of its run as build number, because Apple takes every number only once.
+
+The certificate and the profile are valid for a year. Afterwards repeat steps 1 and 3; unlike on Android, a new certificate can replace the old one. An app that is installed from the App Store does not notice.
+
+**TestFlight.** An uploaded build can be tested without a review by up to 100 people who have a role in your App Store Connect team: add them to an internal group under **TestFlight**. A build stops working after 90 days. A public link for others needs a review of the first build.
+
+**App Review.** Neither a public link nor the App Store is possible before a reviewer can use the app, and without a computer it shows only how to connect one. A code in the review notes does not help: it works once, for at most an hour, and the app refuses a longer one. The reviewer needs a node on the internet that makes a new code on demand, or a demo mode, which Apple has to agree to first.
+
+**What Apple asks about the app.** `app.json` answers the question about encryption with no (`usesNonExemptEncryption`): the connection uses the TLS of iOS, and what the app computes itself, HMAC and SHA-256, only proves identity and integrity. The privacy manifest is put together from those of the packages when the pods are installed. The app sends nothing to its developers, so the answer to the privacy questions is **Data Not Collected**. `plugins/withoutPushEntitlement.js` removes the entitlement for push messages, which Expo adds and the app does not use; Apple may point that out by e-mail, and nothing has to be done.
 
 ## Edge to edge
 
@@ -129,6 +182,8 @@ src/
   storage/               Secure credential vault, local store, offline cache, storage security policy
   ui/                    Shared components, insets, markdown, drawer, sheet
 modules/pinned-http/     Native HTTPS that accepts only the paired certificate (Kotlin, Swift)
+plugins/                 Change of the generated iOS project (no push entitlement)
+scripts/                 Signing of the iOS app, and throwaway keys to test it
 __tests__/               Chat, requests, pairing, storage, and sync engine tests
 android/, ios/           Native projects (generated via `expo prebuild`; gitignored)
 ```
