@@ -3,12 +3,23 @@ name: Release
 # Puts the Android app into the releases of this repository, once for every new
 # version in `app.json`. Anywhere but on `main` it makes the same APK with a key
 # that exists only for that run, and publishes nothing.
+#
+# For iOS it only builds the app, without a signature. Everybody can read the
+# runs of this repository, so no key for Apple comes here: the private repository
+# `little-monkey-mobile-release` signs the app and uploads it.
 on:
   push:
     branches: [main]
   pull_request:
-    paths: [.github/workflows/release.yml]
+    paths:
+      - .github/workflows/release.yml
+      - plugins/**
   workflow_dispatch:
+    inputs:
+      ios:
+        description: On main, build the iOS app even if its version is released already
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,6 +40,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       code: ${{ steps.plan.outputs.code }}
       build: ${{ steps.plan.outputs.build }}
+      ios: ${{ steps.plan.outputs.ios }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -38,6 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          IOS_ASKED: ${{ inputs.ios == true }}
         run: |
           version="$(jq -r .expo.version app.json)"
           if ! [[ "$version" =~ ^([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})$ ]]; then
@@ -47,17 +60,19 @@ jobs:
           # Android only installs an update whose number is not lower.
           code=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
           build=true
+          ios=true
           if [ "$ON_MAIN" = true ]; then
             released="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')"
             if grep -Fxq -- "$version" <<< "$released"; then
               echo "::notice::$version is released already. A new version in app.json makes the next release."
               build=false
+              ios="$IOS_ASKED"
             elif [ "$HAS_KEY" != true ]; then
               echo "::error::$version cannot be released: the signing key is missing. The README tells how to add it."
               exit 1
             fi
           fi
-          printf '%s\n' "version=$version" "code=$code" "build=$build" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "version=$version" "code=$code" "build=$build" "ios=$ios" >> "$GITHUB_OUTPUT"
 
   build:
     needs: plan
@@ -148,7 +163,7 @@ jobs:
             --title "Little Monkey Mobile $VERSION" \
             --notes "**Android:** download \`$APK\` below on your phone and open it. Android asks once whether your browser may install apps. An update goes over the installed version and keeps your data.
 
-          **iPhone and iPad:** Apple does not allow installing an app from a download."
+          **iPhone and iPad:** Apple does not allow installing an app from a download. [What you can do instead](https://github.com/$GITHUB_REPOSITORY#install)"
       - name: Keep the test build
         if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -157,3 +172,57 @@ jobs:
           path: ${{ env.APK }}
           if-no-files-found: error
           retention-days: 7
+
+  ios-build:
+    needs: plan
+    if: needs.plan.outputs.ios == 'true'
+    # Expo's core needs Swift 6.2, which comes with Xcode 26.
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run validate
+      - name: Generate the iOS project
+        env:
+          # Apple takes every number once, also when it refuses the build. That
+          # of the run is new each time and names the run that made the build.
+          BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          jq --arg build "$BUILD" '.expo.ios.buildNumber = $build' app.json > "$RUNNER_TEMP/app.json"
+          mv "$RUNNER_TEMP/app.json" app.json
+          npx --no-install expo prebuild --platform ios --no-install
+      - name: Install the pods
+        working-directory: ios
+        run: pod install
+      - name: Build the app for iPhone and iPad
+        working-directory: ios
+        run: >-
+          xcodebuild archive -quiet
+          -workspace LittleMonkey.xcworkspace
+          -scheme LittleMonkey
+          -configuration Release
+          -destination 'generic/platform=iOS'
+          -archivePath build/LittleMonkey.xcarchive
+          CODE_SIGNING_ALLOWED=NO
+          COMPILER_INDEX_STORE_ENABLE=NO
+      # In one file, because an artifact forgets which files may be run.
+      - name: Pack the app
+        run: >-
+          tar -czf unsigned.tar.gz
+          -C ios/build LittleMonkey.xcarchive
+          -C ../LittleMonkey LittleMonkey.entitlements
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: unsigned-ios
+          path: unsigned.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 1 }}
