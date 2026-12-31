@@ -40,7 +40,7 @@ describe('offline queue synchronization', () => {
     const result = await flushQueue(items, false, createDemoProfile().capabilities, new DemoNodeTransport());
     expect(result.sentIds).toEqual([]);
     expect(result.failed).toEqual(items);
-    expect(result.blockedReason).toMatch(/offline/i);
+    expect(result.blockedReason).toMatch(/not reachable/i);
   });
 
   it('executes each granted item once when reachable', async () => {

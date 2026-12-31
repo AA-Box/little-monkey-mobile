@@ -26,10 +26,12 @@ import {
 } from '../domain/types';
 import { sha256Hex } from '../protocol/crypto';
 import { createDemoProfile, DemoNodeTransport } from '../protocol/demoTransport';
-import { CertificateMismatchError, PinnedHttpClient } from '../protocol/http';
+import { PinnedHttpClient } from '../protocol/http';
 import { createHttpClient } from '../protocol/nativeHttp';
-import { acceptRemoteInvitation, RemoteNodeTransport } from '../protocol/remoteTransport';
-import { DeviceRevokedError, NodeTransport, RemoteFeatureUnavailableError } from '../protocol/transport';
+import { acceptRemoteInvitation, RemoteApiError, RemoteNodeTransport } from '../protocol/remoteTransport';
+import { DeviceRevokedError, NodeTransport, NodeUnreachableError, RemoteFeatureUnavailableError } from '../protocol/transport';
+import { LiveReply, replyMessage } from '../services/chatRun';
+import { explain } from '../services/messages';
 import {
   configureLocalNotifications,
   ExpoPushRegistrationAdapter,
@@ -43,9 +45,11 @@ import {
   afterRestart,
   afterRevocation,
   automaticItems,
+  chatsToLoad,
   emptyFreshness,
   goneOffline,
   queueAfterSending,
+  withMessages,
   withQueue,
 } from '../services/offlineState';
 import { flushQueue } from '../services/syncEngine';
@@ -79,7 +83,17 @@ interface AppActions {
     allowUnpinnedDevelopmentTransport: boolean;
   }): Promise<void>;
   refresh(): Promise<void>;
+  /** Shows the prompt at once. Never fails: a prompt that did not arrive says so
+   * in the chat. */
   sendMessage(sessionId: string, text: string): Promise<void>;
+  /** Takes a prompt that did not arrive out of the chat, and returns its text. */
+  takeBackMessage(sessionId: string, messageId: string): string | null;
+  /** Reads one chat again. */
+  loadMessages(sessionId: string): Promise<ChatMessage[]>;
+  /** The next events of the run that answers a prompt, or null when this phone
+   * may not see it. */
+  readReply(runId: string, after: number): Promise<RunEventSummary[] | null>;
+  settleReply(sessionId: string, reply: LiveReply): void;
   decideApproval(approval: ApprovalRequest, decision: ApprovalDecision): Promise<void>;
   launchWorkflow(workflowId: string): Promise<void>;
   loadRunEvents(runId: string): Promise<SavedCopy<RunEventSummary[]>>;
@@ -102,10 +116,19 @@ interface AppActions {
 interface AppContextValue {
   snapshot: AppSnapshot;
   loading: boolean;
+  refreshing: boolean;
   error: string | null;
   clearError(): void;
   actions: AppActions;
 }
+
+/** How often the lists are read again, while the computer answers and while it
+ * does not. */
+const REFRESH_EVERY_MS = 60_000;
+const RECONNECT_EVERY_MS = 12_000;
+/** How many changed chats one refresh loads. The others load when opened. */
+const CHATS_PER_REFRESH = 25;
+const SAVE_AFTER_MS = 400;
 
 const AppContext = createContext<AppContextValue | null>(null);
 
@@ -115,12 +138,33 @@ function id(prefix: string): string {
 
 function requireCapability(profile: NodeProfile, capability: DeviceCapability): void {
   if (!profile.capabilities.includes(capability)) {
-    throw new Error(`This paired device does not have the ${capability} capability.`);
+    throw new Error(`The computer did not allow this phone to do that (${capability.replaceAll('_', ' ')}). Pair again with a code that allows it.`);
   }
 }
 
 function normalizeError(error: unknown): string {
-  return error instanceof Error ? error.message : 'Unexpected mobile controller error.';
+  return explain(error);
+}
+
+/** The chat moves to the top. A new one is listed before the node knows it. */
+function withActiveSession(snapshot: AppSnapshot, sessionId: string, text: string): AppSnapshot {
+  const known = snapshot.sessions.find((session) => session.id === sessionId);
+  const session = {
+    id: sessionId,
+    title: known?.title || text.replace(/\s+/g, ' ').trim().slice(0, 80),
+    modelLabel: known?.modelLabel ?? '',
+    updatedAtMs: Date.now(),
+    unreadCount: 0,
+  };
+  return { ...snapshot, sessions: [session, ...snapshot.sessions.filter((other) => other.id !== sessionId)] };
+}
+
+function changeMessages(
+  snapshot: AppSnapshot,
+  sessionId: string,
+  change: (messages: ChatMessage[]) => ChatMessage[],
+): AppSnapshot {
+  return { ...snapshot, messages: { ...snapshot.messages, [sessionId]: change(snapshot.messages[sessionId] ?? []) } };
 }
 
 function prependAudit(receipt: AuditReceipt, current: AuditReceipt[]): AuditReceipt[] {
@@ -133,8 +177,10 @@ export function AppProvider({
 }: PropsWithChildren<{ httpClientFactory?: HttpClientFactory }>) {
   const [snapshot, setSnapshot] = useState(initialSnapshot);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const snapshotRef = useRef(snapshot);
+  const refreshRef = useRef<{ running: Promise<void>; again: boolean } | null>(null);
   const transportRef = useRef<NodeTransport | null>(null);
   const syncingRef = useRef(false);
   const forcedDemoOfflineRef = useRef(false);
@@ -143,11 +189,9 @@ export function AppProvider({
   const offlineCache = useMemo(() => new OfflineCache(expoOfflineFiles), []);
 
   const commit = useCallback((update: (current: AppSnapshot) => AppSnapshot) => {
-    setSnapshot((current) => {
-      const next = update(current);
-      snapshotRef.current = next;
-      return next;
-    });
+    // At once, so that what runs next already reads the new state.
+    snapshotRef.current = update(snapshotRef.current);
+    setSnapshot(snapshotRef.current);
   }, []);
 
   const buildTransport = useCallback(
@@ -159,15 +203,9 @@ export function AppProvider({
         profile,
         secret,
         httpClientFactory(profile.allowUnpinnedDevelopmentTransport),
-        (nextSequence) =>
-          commit((current) =>
-            current.profile
-              ? { ...current, profile: { ...current.profile, nextSequence } }
-              : current,
-          ),
       );
     },
-    [commit, httpClientFactory, vault],
+    [httpClientFactory, vault],
   );
 
   useEffect(() => {
@@ -199,9 +237,17 @@ export function AppProvider({
   }, [buildTransport, localStore, offlineCache]);
 
   useEffect(() => {
-    if (!loading) {
-      void localStore.save(snapshot).catch((storageError) => setError(normalizeError(storageError)));
-    }
+    if (loading) return;
+    const save = () => void localStore.save(snapshot).catch((storageError) => setError(normalizeError(storageError)));
+    const timer = setTimeout(save, SAVE_AFTER_MS);
+    // The system may end the app at any time once it is in the background.
+    const appState = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') save();
+    });
+    return () => {
+      clearTimeout(timer);
+      appState.remove();
+    };
   }, [loading, localStore, snapshot]);
 
   useEffect(() => {
@@ -216,13 +262,13 @@ export function AppProvider({
     });
   }, [commit]);
 
-  const refresh = useCallback(async () => {
+  const refreshOnce = useCallback(async () => {
     const transport = transportRef.current;
     const profile = snapshotRef.current.profile;
     if (!transport || !profile) return;
     setError(null);
     if (profile.mode === 'demo' && forcedDemoOfflineRef.current) {
-      commit((current) => goneOffline(current, 'Demo node is offline'));
+      commit((current) => goneOffline(current, 'The demo computer is offline'));
       return;
     }
     // Unpairing while a refresh is on its way must not bring the data back.
@@ -232,23 +278,24 @@ export function AppProvider({
       reachable = await transport.checkHealth();
     } catch (healthError) {
       if (!stillPaired()) return;
-      if (healthError instanceof CertificateMismatchError) {
-        setError(healthError.message);
-        commit((current) => goneOffline(current, healthError.message));
+      if (healthError instanceof DeviceRevokedError) {
+        await offlineCache.wipe();
+        commit((current) => afterRevocation(current, healthError.message));
         return;
       }
-      if (!(healthError instanceof DeviceRevokedError)) throw healthError;
-      await offlineCache.wipe();
-      commit((current) => afterRevocation(current, healthError.message));
+      setError(normalizeError(healthError));
+      commit((current) => goneOffline(current, normalizeError(healthError)));
       return;
     }
     if (!stillPaired()) return;
     if (!reachable) {
-      commit((current) => goneOffline(current, 'Node unreachable · no queued action was executed'));
+      commit((current) => goneOffline(current, 'The computer does not answer'));
       return;
     }
 
-    const attempt = async <T,>(operation: () => Promise<T>): Promise<T | undefined> => {
+    const allowed = (capability: DeviceCapability) => profile.capabilities.includes(capability);
+    const attempt = async <T,>(capability: DeviceCapability, operation: () => Promise<T>): Promise<T | undefined> => {
+      if (!allowed(capability)) return undefined;
       try {
         return await operation();
       } catch (operationError) {
@@ -258,20 +305,13 @@ export function AppProvider({
         return undefined;
       }
     };
-    const loadedRuns = await attempt(() => transport.listRuns());
+    const loadedRuns = await attempt('view_runs', () => transport.listRuns());
     const runs = loadedRuns ?? snapshotRef.current.runs;
     const [sessions, loadedApprovals, workflows] = await Promise.all([
-      attempt(() => transport.listSessions()),
-      attempt(() => transport.listApprovals(runs)),
-      attempt(() => transport.listWorkflows()),
+      attempt('view_sessions', () => transport.listSessions()),
+      attempt('view_runs', () => transport.listApprovals(runs)),
+      attempt('view_tasks', () => transport.listWorkflows()),
     ]);
-    const messages: Record<string, ChatMessage[]> = {};
-    await Promise.all(
-      (sessions ?? snapshotRef.current.sessions).map(async (session) => {
-        const loaded = await attempt(() => transport.listMessages(session.id));
-        if (loaded) messages[session.id] = loaded;
-      }),
-    );
     if (!stillPaired()) return;
     const old = snapshotRef.current;
     const newApprovals = (loadedApprovals ?? []).filter(
@@ -281,22 +321,59 @@ export function AppProvider({
       const known = old.runs.find((run) => run.runId === candidate.runId);
       return known && known.status !== candidate.status && ['completed', 'failed'].includes(candidate.status);
     });
-    const result = {
-      ...(loadedRuns ? { runs: loadedRuns } : {}),
-      ...(loadedApprovals ? { approvals: loadedApprovals } : {}),
-      ...(sessions ? { sessions } : {}),
-      ...(workflows ? { workflows } : {}),
-      messages,
-    };
-    const refreshedAtMs = Date.now();
-    commit((current) => afterRefresh(current, result, refreshedAtMs));
+    const { load, unchanged } = chatsToLoad(old, sessions ?? [], CHATS_PER_REFRESH);
+    // The lists first: they are what the person waits for.
+    commit((current) => {
+      const next = afterRefresh(
+        current,
+        {
+          ...(loadedRuns ? { runs: loadedRuns } : {}),
+          ...(loadedApprovals ? { approvals: loadedApprovals } : {}),
+          ...(sessions ? { sessions } : {}),
+          ...(workflows ? { workflows } : {}),
+          messages: {},
+          unchanged,
+        },
+        Date.now(),
+      );
+      return next.profile ? { ...next, profile: { ...next.profile, nextSequence: transport.nextSequence ?? next.profile.nextSequence } } : next;
+    });
     if (profile.notificationPreference !== 'off') {
       await Promise.all([
         ...newApprovals.map(notifyApprovalWaiting),
         ...completedRuns.map(notifyRunCompleted),
       ]).catch(() => undefined);
     }
+    for (const sessionId of load) {
+      const loaded = await attempt('view_sessions', () => transport.listMessages(sessionId));
+      if (!stillPaired()) return;
+      if (loaded) commit((current) => withMessages(current, sessionId, loaded, Date.now()));
+    }
   }, [commit, offlineCache]);
+
+  /** One refresh at a time. Who asks during one gets the result of the next,
+   * because the one that runs may have passed what they want to see. */
+  const refresh = useCallback(() => {
+    if (refreshRef.current) {
+      refreshRef.current.again = true;
+      return refreshRef.current.running;
+    }
+    const state = { again: false, running: Promise.resolve() };
+    refreshRef.current = state;
+    setRefreshing(true);
+    state.running = (async () => {
+      try {
+        do {
+          state.again = false;
+          await refreshOnce();
+        } while (state.again);
+      } finally {
+        refreshRef.current = null;
+        setRefreshing(false);
+      }
+    })();
+    return state.running;
+  }, [refreshOnce]);
 
   /** Sends the queue. Without a tap only work that was queued while the node
    * was reachable goes out; held work waits until the person sends it. */
@@ -323,6 +400,7 @@ export function AppProvider({
         reachable,
         current.profile.capabilities,
         transport,
+        (sessionId) => snapshotRef.current.messages[sessionId] ?? [],
       );
       const sent = new Set(result.sentIds);
       if (transportRef.current !== transport) return;
@@ -378,7 +456,11 @@ export function AppProvider({
       void refresh().catch((cause) => setError(normalizeError(cause)));
     };
     readAgain();
-    const timer = setInterval(readAgain, 60_000);
+    const timer = setInterval(() => {
+      const { reachability, lastSyncAtMs = 0 } = snapshotRef.current.sync;
+      if (AppState.currentState !== 'active' && AppState.currentState !== null) return;
+      if (reachability !== 'online' || Date.now() - lastSyncAtMs >= REFRESH_EVERY_MS) readAgain();
+    }, RECONNECT_EVERY_MS);
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') readAgain();
     });
@@ -402,7 +484,6 @@ export function AppProvider({
       profile,
       sync: { reachability: 'online', state: 'idle', message: 'Demo node online' },
     }));
-    await configureLocalNotifications().catch(() => false);
     await refresh();
   }, [commit, offlineCache, refresh]);
 
@@ -428,82 +509,166 @@ export function AppProvider({
         result.profile,
         result.accepted.device_secret,
         client,
-        (nextSequence) =>
-          commit((current) =>
-            current.profile
-              ? { ...current, profile: { ...current.profile, nextSequence } }
-              : current,
-          ),
       );
       commit(() => ({
         ...initialSnapshot,
         profile: result.profile,
         sync: { reachability: 'unknown', state: 'idle', message: 'Checking node…' },
       }));
-      await configureLocalNotifications().catch(() => false);
       await refresh();
+      // After the first look at the computer, which must not wait for the answer.
+      void configureLocalNotifications().catch(() => false);
     },
     [commit, httpClientFactory, offlineCache, refresh, vault],
   );
 
+  const loadMessages = useCallback(
+    async (sessionId: string) => {
+      const transport = transportRef.current;
+      if (!transport) throw new Error('Pair a computer first.');
+      try {
+        const loaded = await transport.listMessages(sessionId);
+        if (transportRef.current === transport) {
+          commit((current) => withMessages(current, sessionId, loaded, Date.now()));
+        }
+        return snapshotRef.current.messages[sessionId] ?? [];
+      } catch (cause) {
+        if (cause instanceof NodeUnreachableError && transportRef.current === transport) {
+          commit((current) => goneOffline(current, 'The computer does not answer'));
+        }
+        throw cause;
+      }
+    },
+    [commit],
+  );
+
+  const readReply = useCallback(async (runId: string, after: number) => {
+    const transport = transportRef.current;
+    const capabilities = snapshotRef.current.profile?.capabilities ?? [];
+    if (!transport || !capabilities.includes('view_events')) return null;
+    try {
+      return await transport.listRunEvents(runId, after);
+    } catch (cause) {
+      if (cause instanceof RemoteFeatureUnavailableError || (cause instanceof RemoteApiError && cause.status === 403)) {
+        return null;
+      }
+      if (cause instanceof NodeUnreachableError && transportRef.current === transport) {
+        commit((current) => goneOffline(current, 'The computer does not answer'));
+      }
+      throw cause;
+    }
+  }, [commit]);
+
+  const settleReply = useCallback(
+    (sessionId: string, reply: LiveReply) =>
+      commit((current) =>
+        changeMessages(current, sessionId, (messages) => {
+          const answer = replyMessage(sessionId, reply, Date.now());
+          if (messages.some((message) => message.id === answer.id)) return messages;
+          return messages.flatMap((message) => {
+            if (message.id !== reply.messageId) return [message];
+            const { awaitingReply: _answered, ...prompt } = message;
+            return [prompt, answer];
+          });
+        }),
+      ),
+    [commit],
+  );
+
   const sendMessage = useCallback(
     async (sessionId: string, text: string) => {
-      const current = snapshotRef.current;
-      if (!current.profile || !transportRef.current) throw new Error('Pair a node first.');
-      requireCapability(current.profile, 'chat');
       const clean = text.trim();
-      if (!clean) return;
-      if (current.sync.reachability !== 'online') {
-        // The bubble and its queue item share one id, so that the chat can show
-        // the prompt as waiting for exactly as long as it waits.
-        const queueId = id('queue');
-        const queuedMessage: ChatMessage = {
-          id: queueId,
-          sessionId,
-          role: 'user',
-          text: clean,
-          createdAtMs: Date.now(),
-          delivery: 'queued',
-        };
-        const queueItem: QueueItem = {
-          id: queueId,
-          payload: { kind: 'chat', sessionId, text: clean },
-          requiredCapability: 'chat',
-          createdAtMs: Date.now(),
-          state: 'queued',
-          attempts: 0,
-          held: true,
-        };
+      if (!clean || !snapshotRef.current.profile) return;
+      // The bubble and a queue item share one id, so that the chat can show the
+      // prompt as waiting for exactly as long as it waits.
+      const localId = id('prompt');
+      const prompt: ChatMessage = {
+        id: localId,
+        sessionId,
+        role: 'user',
+        text: clean,
+        createdAtMs: Date.now(),
+        delivery: 'sending',
+      };
+      commit((value) =>
+        changeMessages(withActiveSession(value, sessionId, clean), sessionId, (messages) => [...messages, prompt]),
+      );
+      const change = (update: (message: ChatMessage) => ChatMessage) =>
+        commit((value) =>
+          changeMessages(value, sessionId, (messages) =>
+            messages.map((message) => (message.id === localId ? update(message) : message)),
+          ),
+        );
+      try {
+        requireCapability(snapshotRef.current.profile, 'chat');
+        // Right after the start nobody has asked the computer yet.
+        if (snapshotRef.current.sync.reachability === 'unknown') await refresh();
+        const transport = transportRef.current;
+        const { profile, sync } = snapshotRef.current;
+        if (!transport || !profile) return;
+        if (sync.reachability !== 'online') {
+          const queueItem: QueueItem = {
+            id: localId,
+            payload: { kind: 'chat', sessionId, text: clean },
+            requiredCapability: 'chat',
+            createdAtMs: prompt.createdAtMs,
+            state: 'queued',
+            attempts: 0,
+            held: true,
+          };
+          commit((value) => ({
+            ...value,
+            queue: [...value.queue, queueItem],
+            sync: { ...value.sync, state: 'blocked', message: 'Prompt queued · it waits for you to send it' },
+          }));
+          change((message) => ({ ...message, delivery: 'queued' }));
+          return;
+        }
+        const earlier = (snapshotRef.current.messages[sessionId] ?? []).filter((message) => message.id !== localId);
+        const accepted = await transport.sendMessage(sessionId, clean, earlier);
+        if (transportRef.current !== transport) return;
+        change(() => accepted);
         commit((value) => ({
           ...value,
-          messages: {
-            ...value.messages,
-            [sessionId]: [...(value.messages[sessionId] ?? []), queuedMessage],
-          },
-          queue: [...value.queue, queueItem],
-          sync: { ...value.sync, state: 'blocked', message: 'Prompt queued · it waits for you to send it' },
+          audit: prependAudit(
+            {
+              deviceId: profile.deviceId,
+              capability: 'chat',
+              timestampMs: Date.now(),
+              requestDigest: sha256Hex(clean),
+              result: 'accepted',
+              resultId: accepted.id,
+            },
+            value.audit,
+          ),
         }));
-        return;
+      } catch (cause) {
+        change((message) => ({ ...message, delivery: 'failed' }));
+        setError(normalizeError(cause));
+        if (cause instanceof NodeUnreachableError) {
+          commit((current) => goneOffline(current, 'The computer does not answer'));
+        }
       }
-      const message = await transportRef.current.sendMessage(sessionId, clean);
-      commit((value) => ({
-        ...value,
-        messages: {
-          ...value.messages,
-          [sessionId]: [...(value.messages[sessionId] ?? []), message],
-        },
-        audit: prependAudit(
-          {
-            deviceId: current.profile!.deviceId,
-            capability: 'chat',
-            timestampMs: Date.now(),
-            requestDigest: sha256Hex(clean),
-            result: 'accepted',
-            resultId: message.id,
-          },
-          value.audit,
-        ),
-      }));
+    },
+    [commit, refresh],
+  );
+
+  const takeBackMessage = useCallback(
+    (sessionId: string, messageId: string) => {
+      const message = snapshotRef.current.messages[sessionId]?.find((candidate) => candidate.id === messageId);
+      if (!message || message.delivery === 'sent' || message.delivery === 'sending') return null;
+      commit((current) => {
+        const next = changeMessages(
+          withQueue(current, current.queue.filter((item) => item.id !== messageId)),
+          sessionId,
+          (messages) => messages.filter((candidate) => candidate.id !== messageId),
+        );
+        // A chat without any message exists nowhere.
+        return next.messages[sessionId]?.length
+          ? next
+          : { ...next, sessions: next.sessions.filter((session) => session.id !== sessionId) };
+      });
+      return message.text;
     },
     [commit],
   );
@@ -511,10 +676,10 @@ export function AppProvider({
   const decideApproval = useCallback(
     async (approval: ApprovalRequest, decision: ApprovalDecision) => {
       const current = snapshotRef.current;
-      if (!current.profile || !transportRef.current) throw new Error('Pair a node first.');
+      if (!current.profile || !transportRef.current) throw new Error('Pair a computer first.');
       requireCapability(current.profile, 'approve');
       if (current.sync.reachability !== 'online') {
-        throw new Error('Approvals are never queued offline. Reconnect and review the current digest.');
+        throw new Error('The computer is not reachable. An answer is never kept for later, because the action may have changed by then.');
       }
       if (!/^[a-fA-F0-9]{64}$/.test(approval.operationSha256)) {
         throw new Error('Approval operation digest is invalid.');
@@ -555,7 +720,7 @@ export function AppProvider({
   const launchWorkflow = useCallback(
     async (workflowId: string) => {
       const current = snapshotRef.current;
-      if (!current.profile || !transportRef.current) throw new Error('Pair a node first.');
+      if (!current.profile || !transportRef.current) throw new Error('Pair a computer first.');
       requireCapability(current.profile, 'run_workflows');
       if (current.sync.reachability !== 'online') {
         const queueItem: QueueItem = {
@@ -593,7 +758,7 @@ export function AppProvider({
   const loadRunEvents = useCallback(
     async (runId: string) => {
       const current = snapshotRef.current;
-      if (!current.profile) throw new Error('Pair a node first.');
+      if (!current.profile) throw new Error('Pair a computer first.');
       requireCapability(current.profile, 'view_events');
       const reachable = current.sync.reachability === 'online' ? transportRef.current : null;
       return readRunEvents(reachable, offlineCache, runId);
@@ -604,7 +769,7 @@ export function AppProvider({
   const fetchArtifact = useCallback(
     async (runId: string, artifactId: string) => {
       const current = snapshotRef.current;
-      if (!current.profile) throw new Error('Pair a node first.');
+      if (!current.profile) throw new Error('Pair a computer first.');
       requireCapability(current.profile, 'read_artifacts');
       const reachable = current.sync.reachability === 'online' ? transportRef.current : null;
       return readArtifact(reachable, offlineCache, runId, artifactId);
@@ -618,10 +783,10 @@ export function AppProvider({
   const cancelRun = useCallback(
     async (runId: string) => {
       const current = snapshotRef.current;
-      if (!current.profile || !transportRef.current) throw new Error('Pair a node first.');
+      if (!current.profile || !transportRef.current) throw new Error('Pair a computer first.');
       requireCapability(current.profile, 'cancel');
       if (current.sync.reachability !== 'online') {
-        throw new Error('Cancellation is never queued offline because the run may have changed.');
+        throw new Error('The computer is not reachable, so the run was not stopped.');
       }
       await transportRef.current.cancelRun(runId);
       commit((value) => ({
@@ -645,10 +810,10 @@ export function AppProvider({
 
   const engageKillSwitch = useCallback(async () => {
     const current = snapshotRef.current;
-    if (!current.profile || !transportRef.current) throw new Error('Pair a node first.');
+    if (!current.profile || !transportRef.current) throw new Error('Pair a computer first.');
     requireCapability(current.profile, 'kill');
     if (current.sync.reachability !== 'online') {
-      throw new Error('The emergency stop cannot be queued. Reconnect to engage it immediately.');
+      throw new Error('The computer is not reachable, so nothing was stopped.');
     }
     await transportRef.current.engageKillSwitch();
     commit((value) => ({
@@ -670,7 +835,7 @@ export function AppProvider({
   const addCapture = useCallback(
     async (capture: CaptureDraft) => {
       const current = snapshotRef.current;
-      if (!current.profile) throw new Error('Pair a node first.');
+      if (!current.profile) throw new Error('Pair a computer first.');
       requireCapability(current.profile, 'capture');
       const queueItem: QueueItem = {
         id: id('queue'),
@@ -776,6 +941,10 @@ export function AppProvider({
       pairRemote,
       refresh,
       sendMessage,
+      takeBackMessage,
+      loadMessages,
+      readReply,
+      settleReply,
       decideApproval,
       launchWorkflow,
       loadRunEvents,
@@ -800,24 +969,28 @@ export function AppProvider({
       engageKillSwitch,
       fetchArtifact,
       launchWorkflow,
+      loadMessages,
       loadRunEvents,
       offlineUsage,
       pairDemo,
       pairRemote,
+      readReply,
       refresh,
       removeQueueItem,
       cancelRun,
       sendMessage,
       setDemoConnectivity,
       setNotificationPreference,
+      settleReply,
       syncNow,
+      takeBackMessage,
       unpair,
     ],
   );
 
   const value = useMemo<AppContextValue>(
-    () => ({ snapshot, loading, error, clearError: () => setError(null), actions }),
-    [actions, error, loading, snapshot],
+    () => ({ snapshot, loading, refreshing, error, clearError: () => setError(null), actions }),
+    [actions, error, loading, refreshing, snapshot],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

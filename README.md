@@ -7,17 +7,37 @@ Little Monkey Mobile is the iOS/Android companion for a user-owned Little Monkey
 - **Android:** open the [newest release](https://github.com/AA-Box/little-monkey-mobile/releases/latest) on your phone, download the `.apk` and open it. Android asks once whether your browser may install apps. An update goes over the installed version and keeps your data.
 - **iPhone and iPad:** Apple does not allow installing an app from a download, and the app is not in the App Store yet.
 
-## Implemented client flows
+## First connection
 
-- Pair by scanning or pasting the short code that the node shows, or the whole invitation as JSON. The app shows where the code leads before it connects. Remote requests are sequence-numbered and signed, and go only to the certificate that the code names. See [Pairing and the pinned certificate](#pairing-and-the-pinned-certificate).
-- View node reachability, sessions, runs, event timelines, pending approvals, verified artifacts, saved workflows, and the local device audit trail.
-- Approve or deny the exact operation digest, cancel a run, or engage the node kill switch only when the pairing grant contains that capability.
-- Read without the node: the last lists of runs, chats, approvals and workflows, and every event timeline and artifact that was opened on the phone. Each of these views says that it is a saved copy and from when. See [Reading without the node](#reading-without-the-node).
-- Queue chat, workflow, text, image, file, and foreground voice captures while offline. When the node is back, the queue waits until you send it; nothing in it runs by itself. Approvals, cancellations and the kill switch are never queued. File payloads are bounded, base64 encoded, and SHA-256 checked before they leave the phone.
-- Keep the device secret in SecureStore. Persisted AsyncStorage data uses a versioned, validated envelope and rejects secret fields.
-- Unpair locally even if the node is unreachable, while clearly warning when server-side revocation could not be confirmed.
+1. In Little Monkey on the computer, open **Settings → Background agents → Remote handoff** and configure the host.
+2. Tick **chat** under **Mobile companion grants**, and what else the phone may do. Without this tick the phone can only watch runs. Name the workspace in which the chat works under **Allowed workspace IDs**: then answers appear while they are written, and actions can be allowed in the chat.
+3. Create the invitation and scan its code with the app.
+4. Once, create a task named `mobile-chat` on the computer. It decides which model answers, and has one parameter, `prompt`:
 
-The app includes a demo node so every screen and offline transition can be exercised without a server.
+```yaml
+version: 1
+name: mobile-chat
+target:
+  ollama: "qwen3:8b"
+workspace: /path/to/your/folder
+permission_mode: manual
+prompt: "{{prompt}}"
+params:
+  prompt: null
+```
+
+If one of these is missing, the app says which.
+
+## What the app does
+
+- **Chat.** Start chats and go on with them. An answer appears while the computer writes it, with the tools it uses. When a tool needs permission, you allow or deny it in the chat. You can stop an answer. The text of a file of up to 64 KB can go along with a message.
+- **Activity.** Runs, what they did, the files they made, and every action that waits for an answer. An approval counts for the exact operation digest.
+- **Workflows** that are saved on the computer can be started.
+- **Captures.** Notes, pictures, files and voice notes are saved on the computer. File payloads are bounded, base64 encoded, and SHA-256 checked before they leave the phone. The chat cannot read them.
+- **Without the computer.** The last lists and chats, and every run and file that was opened, stay readable, and say from when they are. See [Reading without the node](#reading-without-the-node). What you send waits, and nothing in it runs by itself: when the computer is back, you send it. Approvals, cancellations and the emergency stop are never kept for later.
+- **Pairing** by scanning, pasting, or opening the code. See [Pairing and the pinned certificate](#pairing-and-the-pinned-certificate). The device secret is in SecureStore; persisted AsyncStorage data uses a versioned, validated envelope and rejects secret fields. Disconnecting works without the computer too, and says when it could not confirm the revocation.
+
+The app includes a demo, so that every screen can be used without a server.
 
 ## Pairing and the pinned certificate
 
@@ -44,7 +64,14 @@ After a restart the app does not assume that the node is there: every view is la
 
 ## Node compatibility
 
-The current desktop remote-runner API already supports pairing, run lists/events, approvals, artifact reads, cancellation, and the global kill switch. Mobile chat/session browsing, saved-workflow launch, capture upload, and self-revocation use the versioned `/v1/remote/mobile/*` extension. A node that does not expose that extension returns an explicit “update the node” state; the client does not fabricate success.
+The app speaks versions 1 and 2 of the remote protocol. A pairing keeps the version of its code, which is part of every signature.
+
+- **One request at a time.** Every request has a number, and the node refuses one that is not higher than the last. Requests that are under way together can overtake each other, so `RemoteNodeTransport` sends the next one only after the answer to the last.
+- **Live answers.** The node derives the name of a run from the chat and the prompt. `services/chatRun.ts` derives it in the same way and reads the events of the run. If the pairing does not name the workspace, the answer arrives in one piece.
+- **Long answers.** Up to Little Monkey 1.14.0 a node looks at no more than the first 1,000 events of a run, and never puts a longer answer into the chat. The app then takes the answer from the events.
+- **The chat before a prompt.** Up to Little Monkey 1.14.0 a node gives the model each prompt alone. `services/chatContext.ts` sends the last part of the chat along, at most 12,000 characters, and hides it again when the chat is read. Remove it when the node does this itself.
+
+A node without the `/v1/remote/mobile/*` extension is told apart from one that is not reachable; the client does not fabricate success.
 
 Push delivery also needs an operator-selected push provider and a node-side notification bridge. Local foreground notifications work without a hosted Little Monkey service.
 
@@ -73,24 +100,28 @@ base64 -w0 little-monkey.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo AA-B
 gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile
 ```
 
+## Edge to edge
+
+Android 16 draws every app behind both system bars. `app.json` switches off the bar that Android would put behind its buttons, and `App.tsx` gives their icons the right color. Everything else follows from three things in `src/ui`: `TopBar` keeps clear of the status bar, `useBottomSpace()` keeps what stands at the bottom clear of the navigation bar and of the keyboard, and `Page` scrolls behind the navigation bar and lets its last line scroll clear of it. A new screen uses these and no fixed heights.
+
 ## Project structure
 
 ```
-App.tsx                 Root component and providers
-index.ts                Expo entry point
+App.tsx                  Root component, fonts, system bars
+index.ts                 Expo entry point
 src/
-  components/           Shared UI building blocks
-  design/tokens.ts       Colors, spacing, radius, typography
+  design/                Colors for light and dark, type, spacing, theme
   domain/types.ts        Shared domain/protocol types
-  navigation/            Tab/stack navigation setup
+  navigation/            The stack of screens
   protocol/              Pairing, crypto, transport, and validation for talking to a node
-  screens/               Home, Chat, Tasks, Capture, Pairing, Settings
-  services/              Capture file handling, notifications, sync engine, offline reading
-  state/AppProvider.tsx   App-wide state and orchestration
+  screens/               Welcome (pairing), Activity, Run, Workflows, Captures, Settings
+  screens/chat/          The chat, its composer, its messages and the menu
+  services/              Live answers, chat context, offline reading, sync engine, captures, notifications
+  state/                 App-wide state and orchestration, following an answer
   storage/               Secure credential vault, local store, offline cache, storage security policy
-  ui/components.tsx       Base UI primitives
+  ui/                    Shared components, insets, markdown, drawer, sheet
 modules/pinned-http/     Native HTTPS that accepts only the paired certificate (Kotlin, Swift)
-__tests__/              Protocol, pairing, storage, and sync engine tests
+__tests__/               Chat, requests, pairing, storage, and sync engine tests
 android/, ios/           Native projects (generated via `expo prebuild`; gitignored)
 ```
 

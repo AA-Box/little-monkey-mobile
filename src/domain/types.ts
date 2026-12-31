@@ -1,4 +1,8 @@
-export const REMOTE_PROTOCOL_VERSION = 1 as const;
+/** The versions of the node's remote protocol that this app speaks. Version 2
+ * changed only how a node's desktop is controlled, which the app does not do.
+ * A pairing keeps the version of its code: the node compares it in every
+ * request, and it is part of what is signed. */
+export const REMOTE_PROTOCOL_VERSIONS: readonly number[] = [1, 2];
 
 export type LegacyRemoteAction =
   | 'view_runs'
@@ -78,6 +82,8 @@ export type ConnectionMode = 'demo' | 'remote';
 
 export interface NodeProfile {
   mode: ConnectionMode;
+  /** Absent in a pairing that was made when only version 1 existed. */
+  protocolVersion?: number;
   alias: string;
   runnerId: string;
   runnerUrl: string;
@@ -109,7 +115,13 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   text: string;
   createdAtMs: number;
-  delivery: 'sent' | 'queued' | 'failed';
+  /** `sending` and `failed` exist only on this phone. */
+  delivery: 'sent' | 'sending' | 'queued' | 'failed';
+  /** The node accepted this prompt and has not answered it yet. */
+  awaitingReply?: boolean;
+  /** Put together on this phone from the events of the run, because the node
+   * has not put the answer into the chat. */
+  fromRun?: boolean;
 }
 
 export interface RunSummary {
@@ -156,6 +168,8 @@ export interface ApprovalRequest {
   operationSha256: string;
   title: string;
   detail: string;
+  /** The arguments of the tool, as the computer recorded them. */
+  operation?: string;
   requestedAtMs: number;
   risk: 'low' | 'medium' | 'high';
   state: 'pending' | 'approved_once' | 'approved_run' | 'denied';
