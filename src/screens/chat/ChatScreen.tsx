@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, FlatList, Keyboard, KeyboardAvoidingView, NativeScrollEvent, NativeSyntheticEvent, Pressable, Text, View } from 'react-native';
 
 import { themedStyles, useTheme } from '../../design/theme';
-import { fonts, maximumContentWidth, radius, spacing } from '../../design/tokens';
+import { fonts, maximumContentWidth, spacing } from '../../design/tokens';
 import { ChatMessage } from '../../domain/types';
 import type { RootStack } from '../../navigation/RootNavigator';
 import { isFinished } from '../../services/chatRun';
@@ -23,8 +23,6 @@ import { Sheet } from '../../ui/Sheet';
 import { Composer } from './Composer';
 import { Destination, Menu } from './Menu';
 import { Live, Message } from './Message';
-
-const DEMO_PROMPTS = ['What can an answer look like?', 'Run the tests and tell me what fails'];
 
 function newChatId(): string {
   return `chat-${randomUUID()}`;
@@ -198,7 +196,7 @@ export function ChatScreen({ navigation, route }: NativeStackScreenProps<RootSta
         {isNew ? (
           <Pressable accessible={false} onPress={Keyboard.dismiss} style={styles.start}>
             <Text style={styles.startTitle}>Ask away.</Text>
-            <Text style={styles.startText}>{profile.mode === 'demo' ? 'This is the demo. The answers are prepared, and nothing leaves this phone.' : `${profile.alias} answers, with its own model, files and tools.`}</Text>
+            <Text style={styles.startText}>{`${profile.alias} answers, with its own model, files and tools.`}</Text>
           </Pressable>
         ) : (
           <View style={styles.fill}>
@@ -240,15 +238,6 @@ export function ChatScreen({ navigation, route }: NativeStackScreenProps<RootSta
           ) : null}
           {online && heldPrompts > 0 ? (
             <Notice action="Send now" busy={sendingQueue} onAction={() => void sendHeld()}>{heldPrompts === 1 ? 'One message waits to be sent.' : `${heldPrompts} messages wait to be sent.`}</Notice>
-          ) : null}
-          {isNew && profile.mode === 'demo' ? (
-            <View style={styles.prompts}>
-              {DEMO_PROMPTS.map((prompt) => (
-                <Pressable accessibilityRole="button" key={prompt} onPress={() => send(prompt)} style={({ pressed }) => [styles.promptChip, pressed && styles.pressed]}>
-                  <Text style={styles.promptChipText}>{prompt}</Text>
-                </Pressable>
-              ))}
-            </View>
           ) : null}
         </View>
         {isNew ? <View style={styles.monkey}><Monkey sitting size={112} /></View> : null}
@@ -298,7 +287,7 @@ function NoChat({ onSettings }: { onSettings: () => void }) {
   return (
     <View style={[styles.noChat, sides, { paddingBottom: bottom }]}>
       <Text style={styles.noChatTitle}>This pairing does not include chat</Text>
-      <Text style={styles.startText}>On the computer, open Settings, Background agents, Remote handoff. Tick “chat” under the mobile companion grants and create a new code. Then disconnect this phone and scan it.</Text>
+      <Text style={styles.startText}>On the computer, open Settings, Background and remote, Remote handoff. Tick “chat” under Mobile companion grants and create a new code. Then disconnect this phone and scan it.</Text>
       <Button label="Open settings" onPress={onSettings} tone="secondary" />
     </View>
   );
@@ -318,10 +307,6 @@ const useStyles = themedStyles((colors) => ({
   startTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 36, lineHeight: 42, letterSpacing: -0.6 },
   startText: { color: colors.muted, fontFamily: fonts.regular, fontSize: 16, lineHeight: 23, maxWidth: 420 },
   monkey: { alignItems: 'flex-end', paddingRight: spacing.xxl, width: '100%', maxWidth: maximumContentWidth, alignSelf: 'center', zIndex: 1 },
-  prompts: { alignItems: 'flex-start', gap: spacing.sm },
-  promptChip: { minHeight: 44, justifyContent: 'center', borderRadius: radius.round, borderWidth: 1, borderColor: colors.lineStrong, paddingHorizontal: spacing.lg },
-  promptChipText: { color: colors.ink, fontFamily: fonts.medium, fontSize: 15 },
-  pressed: { opacity: 0.6 },
   sheetText: { color: colors.muted, fontFamily: fonts.regular, fontSize: 14, lineHeight: 20, paddingTop: spacing.xs },
   noChat: { gap: spacing.md, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: spacing.lg },
   noChatTitle: { color: colors.ink, fontFamily: fonts.bold, fontSize: 18, lineHeight: 24 },

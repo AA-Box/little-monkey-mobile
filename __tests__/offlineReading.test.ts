@@ -1,7 +1,7 @@
 import { fromByteArray } from 'base64-js';
 import type { RemoteArtifact, RunEventSummary } from '../src/domain/types';
 import { sha256Hex } from '../src/protocol/crypto';
-import { DemoNodeTransport } from '../src/protocol/demoTransport';
+import { ARTIFACT_ID, FakeNode, RUN_ID } from './support/node';
 import { DeviceRevokedError, NodeUnreachableError } from '../src/protocol/transport';
 import { RemoteApiError } from '../src/protocol/remoteTransport';
 import { readArtifact, readRunEvents } from '../src/services/offlineReader';
@@ -157,7 +157,7 @@ describe('offline copies on this phone', () => {
 });
 
 describe('reading with and without the node', () => {
-  class Node extends DemoNodeTransport {
+  class Node extends FakeNode {
     failure: Error | null = null;
     override async listRunEvents(runId: string) {
       if (this.failure) throw this.failure;
@@ -168,8 +168,8 @@ describe('reading with and without the node', () => {
       return super.fetchArtifact(runId, artifactId);
     }
   }
-  const run = 'run-demo-review';
-  const report = 'artifact-demo-report';
+  const run = RUN_ID;
+  const report = ARTIFACT_ID;
 
   it('returns the current answer and keeps it, then the copy with its own time', async () => {
     const { cache } = await opened();

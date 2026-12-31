@@ -1,5 +1,4 @@
 import type { AppSnapshot, ChatMessage, RunEventSummary } from '../src/domain/types';
-import { DemoNodeTransport } from '../src/protocol/demoTransport';
 import { withContext, withoutContext } from '../src/services/chatContext';
 import { chatRunId, emptyReply, followReply, isFinished, LiveReply, replyMessage, withEvents } from '../src/services/chatRun';
 import { explain, toolQuestion } from '../src/services/messages';
@@ -49,6 +48,7 @@ describe('the run that answers a prompt', () => {
     expect(asked.text).toBe('I will write it.');
     expect(asked.steps).toEqual([{ id: 't', tool: 'write_file', detail: 'hello.txt', state: 'running' }]);
     expect(asked.approval).toMatchObject({ requestId: 'p', detail: 'hello.txt', operation: 'path: hello.txt\ncontent: [REDACTED]', risk: 'medium' });
+    expect(isFinished(asked)).toBe(false);
     const next: RunEventSummary[] = [
       { runId: 'run', sequence: 7, occurredAtMs: 7, type: 'permission_decided', payload: { request_id: 'p' } },
       { runId: 'run', sequence: 8, occurredAtMs: 8, type: 'tool_finished', payload: { tool_call_id: 't', outcome: 'succeeded' } },
@@ -57,6 +57,7 @@ describe('the run that answers a prompt', () => {
     ];
     const done = withEvents(asked, next);
     expect(done).toMatchObject({ text: 'I will write it.\n\nDone.', approval: null, state: 'completed', cursor: 10 });
+    expect(isFinished(done)).toBe(true);
     expect(done.steps[0]!.state).toBe('done');
     expect(withEvents(done, next)).toEqual(done);
   });
@@ -164,37 +165,4 @@ it('explains what the person has to do on the computer', () => {
   expect(explain(undefined, 'Fallback')).toBe('Fallback');
   expect(toolQuestion('run_shell')).toBe('Run this command?');
   expect(toolQuestion('mcp__mail__send')).toBe('Use “Mcp  mail  send”?');
-});
-
-describe('the demo', () => {
-  it('answers in a new chat, word by word', async () => {
-    let nowMs = 1_000_000;
-    const demo = new DemoNodeTransport(() => nowMs);
-    const sent = await demo.sendMessage('chat-new', 'Hello');
-    expect((await demo.listSessions())[0]).toMatchObject({ id: 'chat-new', title: 'Hello' });
-    const runId = chatRunId('chat-new', sent.id);
-    nowMs += 1_500;
-    const part = withEvents(emptyReply('chat-new', sent.id), await demo.listRunEvents(runId));
-    expect(part.text.length).toBeGreaterThan(10);
-    expect(isFinished(part)).toBe(false);
-    nowMs += 60_000;
-    const whole = withEvents(part, await demo.listRunEvents(runId, part.cursor));
-    expect(whole.state).toBe('completed');
-    const messages = await demo.listMessages('chat-new');
-    expect(messages.map(({ role, awaitingReply }) => [role, awaitingReply ?? false])).toEqual([['user', false], ['assistant', false]]);
-    expect(messages[1]!.text).toBe(whole.text.trim());
-  });
-
-  it('asks before it runs something, and accepts a no', async () => {
-    let nowMs = 1_000_000;
-    const demo = new DemoNodeTransport(() => nowMs);
-    const sent = await demo.sendMessage('chat-new', 'Run the tests');
-    const runId = chatRunId('chat-new', sent.id);
-    const { approval } = withEvents(emptyReply('chat-new', sent.id), await demo.listRunEvents(runId));
-    nowMs += 60_000;
-    expect((await demo.listMessages('chat-new')).at(-1)?.role).toBe('user');
-    await demo.decideApproval(approval!, 'deny');
-    nowMs += 60_000;
-    expect((await demo.listMessages('chat-new')).at(-1)?.text).toMatch(/did not allow/);
-  });
 });

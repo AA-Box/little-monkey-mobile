@@ -22,7 +22,7 @@ export interface PinnedHttpClient {
 export class PinningUnavailableError extends Error {
   constructor() {
     super(
-      'This build cannot check the certificate of a node, because its native part is missing (Expo Go and the web build have none). Use a development or release build, Demo mode, or explicitly enable unpinned development transport.',
+      'This build cannot check the certificate of a node, because its native part is missing (Expo Go and the web build have none). Use a development or release build, or explicitly enable unpinned development transport.',
     );
     this.name = 'PinningUnavailableError';
   }

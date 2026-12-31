@@ -1,6 +1,6 @@
 import type { NodeProfile } from '../src/domain/types';
 import { bytesToUrlSafeBase64, signCanonicalRequest } from '../src/protocol/crypto';
-import { createDemoProfile } from '../src/protocol/demoTransport';
+import { pairedProfile } from './support/node';
 import type { HttpRequest, HttpResponse, PinnedHttpClient } from '../src/protocol/http';
 import { acceptRemoteInvitation, RemoteApiError, RemoteNodeTransport } from '../src/protocol/remoteTransport';
 import { NodeUnreachableError } from '../src/protocol/transport';
@@ -52,7 +52,7 @@ class Node implements PinnedHttpClient {
 }
 
 function transport(node: Node, change: Partial<NodeProfile> = {}): RemoteNodeTransport {
-  const profile = { ...createDemoProfile(), mode: 'remote' as const, runnerUrl: 'https://node.example', protocolVersion: 2, ...change };
+  const profile = { ...pairedProfile(), runnerUrl: 'https://node.example', protocolVersion: 2, ...change };
   return new RemoteNodeTransport(profile, SECRET, node);
 }
 
@@ -66,7 +66,7 @@ describe('requests to a node', () => {
   });
 
   it('are signed for the version of the pairing, also of one from before version 2', async () => {
-    const { protocolVersion: _none, ...older } = { ...createDemoProfile(), runnerUrl: 'https://node.example', protocolVersion: 0 };
+    const { protocolVersion: _none, ...older } = { ...pairedProfile(), runnerUrl: 'https://node.example', protocolVersion: 0 };
     await expect(new RemoteNodeTransport(older, SECRET, new Node(1)).listRuns()).resolves.toEqual([]);
     await expect(transport(new Node(2)).listRuns()).resolves.toEqual([]);
     await expect(transport(new Node(2), { protocolVersion: 1 }).listRuns()).rejects.toThrow(/signature/);
@@ -96,7 +96,7 @@ describe('requests to a node', () => {
     node.answer = () => ({ status: 403, ok: false, body: { message: 'Remote scope does not permit this' } });
     await expect(transport(node).checkHealth()).resolves.toBe(true);
     const silent: PinnedHttpClient = { pinningMode: 'native', request: () => Promise.reject(new Error('Connection refused')) };
-    const gone = new RemoteNodeTransport({ ...createDemoProfile(), runnerUrl: 'https://node.example' }, SECRET, silent);
+    const gone = new RemoteNodeTransport({ ...pairedProfile(), runnerUrl: 'https://node.example' }, SECRET, silent);
     await expect(gone.checkHealth()).resolves.toBe(false);
     await expect(gone.listRuns()).rejects.toBeInstanceOf(NodeUnreachableError);
   });
