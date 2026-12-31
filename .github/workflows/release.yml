@@ -1,14 +1,23 @@
 name: Release
 
-# Puts the Android app into the releases of this repository, once for every new
-# version in `app.json`. Anywhere but on `main` it makes the same APK with a key
-# that exists only for that run, and publishes nothing.
+# Puts the Android app into the releases of this repository and the iOS app into
+# App Store Connect, once for every new version in `app.json`. Neither waits for
+# the other. Anywhere but on `main` it makes the same two files with keys that
+# exist only for that run, and publishes nothing.
 on:
   push:
     branches: [main]
   pull_request:
-    paths: [.github/workflows/release.yml]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/*-ios.*
+      - plugins/**
   workflow_dispatch:
+    inputs:
+      ios:
+        description: On main, upload the iOS app even if its version is released already
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,6 +38,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       code: ${{ steps.plan.outputs.code }}
       build: ${{ steps.plan.outputs.build }}
+      ios: ${{ steps.plan.outputs.ios }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -38,6 +48,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          IOS_ASKED: ${{ inputs.ios == true }}
         run: |
           version="$(jq -r .expo.version app.json)"
           if ! [[ "$version" =~ ^([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})$ ]]; then
@@ -47,17 +58,19 @@ jobs:
           # Android only installs an update whose number is not lower.
           code=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
           build=true
+          ios=true
           if [ "$ON_MAIN" = true ]; then
             released="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')"
             if grep -Fxq -- "$version" <<< "$released"; then
               echo "::notice::$version is released already. A new version in app.json makes the next release."
               build=false
+              ios="$IOS_ASKED"
             elif [ "$HAS_KEY" != true ]; then
               echo "::error::$version cannot be released: the signing key is missing. The README tells how to add it."
               exit 1
             fi
           fi
-          printf '%s\n' "version=$version" "code=$code" "build=$build" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "version=$version" "code=$code" "build=$build" "ios=$ios" >> "$GITHUB_OUTPUT"
 
   build:
     needs: plan
@@ -148,12 +161,127 @@ jobs:
             --title "Little Monkey Mobile $VERSION" \
             --notes "**Android:** download \`$APK\` below on your phone and open it. Android asks once whether your browser may install apps. An update goes over the installed version and keeps your data.
 
-          **iPhone and iPad:** Apple does not allow installing an app from a download."
+          **iPhone and iPad:** Apple does not allow installing an app from a download. [What you can do instead](https://github.com/$GITHUB_REPOSITORY#install)"
       - name: Keep the test build
         if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: test-apk
           path: ${{ env.APK }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # Not in `plan`, so that the Android app is released without these keys too.
+  ios-keys:
+    needs: plan
+    if: needs.plan.outputs.ios == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Look for the keys for Apple
+        if: github.ref == 'refs/heads/main'
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          MISSING: >-
+            ${{ secrets.IOS_CERTIFICATE_BASE64 == '' && 'IOS_CERTIFICATE_BASE64' || '' }}
+            ${{ secrets.IOS_CERTIFICATE_PASSWORD == '' && 'IOS_CERTIFICATE_PASSWORD' || '' }}
+            ${{ secrets.IOS_PROFILE_BASE64 == '' && 'IOS_PROFILE_BASE64' || '' }}
+            ${{ secrets.APP_STORE_CONNECT_KEY == '' && 'APP_STORE_CONNECT_KEY' || '' }}
+            ${{ secrets.APP_STORE_CONNECT_KEY_ID == '' && 'APP_STORE_CONNECT_KEY_ID' || '' }}
+            ${{ secrets.APP_STORE_CONNECT_ISSUER_ID == '' && 'APP_STORE_CONNECT_ISSUER_ID' || '' }}
+        run: |
+          missing="$(xargs <<< "$MISSING")"
+          if [ -n "$missing" ]; then
+            echo "::error::The iOS app $VERSION cannot be released: ${missing// /, } is missing. The README tells how to add it, and how to start the iOS release afterwards."
+            exit 1
+          fi
+
+  ios-build:
+    needs: [plan, ios-keys]
+    # Expo's core needs Swift 6.2, which comes with Xcode 26.
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      LANG: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run validate
+      - name: Generate the iOS project
+        env:
+          # Apple takes every number once, also when it refuses the build. That
+          # of the run is new each time and names the run that made the build.
+          BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          jq --arg build "$BUILD" '.expo.ios.buildNumber = $build' app.json > "$RUNNER_TEMP/app.json"
+          mv "$RUNNER_TEMP/app.json" app.json
+          npx --no-install expo prebuild --platform ios --no-install
+      - name: Install the pods
+        working-directory: ios
+        run: pod install
+      - name: Build the app for iPhone and iPad
+        working-directory: ios
+        run: >-
+          xcodebuild archive -quiet
+          -workspace LittleMonkey.xcworkspace
+          -scheme LittleMonkey
+          -configuration Release
+          -destination 'generic/platform=iOS'
+          -archivePath build/LittleMonkey.xcarchive
+          CODE_SIGNING_ALLOWED=NO
+          COMPILER_INDEX_STORE_ENABLE=NO
+      # In one file, because an artifact forgets which files may be run.
+      - name: Pack the app
+        run: >-
+          tar -czf unsigned.tar.gz
+          -C ios/build LittleMonkey.xcarchive
+          -C ../LittleMonkey LittleMonkey.entitlements
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: unsigned-ios
+          path: unsigned.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  # A job of its own, like that for Android: no package runs next to the keys.
+  ios-release:
+    needs: [plan, ios-build]
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      IPA: little-monkey-${{ needs.plan.outputs.version }}${{ github.ref != 'refs/heads/main' && '-test' || '' }}.ipa
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: unsigned-ios
+      - run: tar -xzf unsigned.tar.gz
+      - name: Sign the app
+        env:
+          CERTIFICATE: ${{ github.ref == 'refs/heads/main' && secrets.IOS_CERTIFICATE_BASE64 || '' }}
+          PROFILE: ${{ github.ref == 'refs/heads/main' && secrets.IOS_PROFILE_BASE64 || '' }}
+          PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.IOS_CERTIFICATE_PASSWORD || 'only-for-this-run' }}
+        run: |
+          if [ "$ON_MAIN" != true ]; then
+            keys="$(mktemp -d)"
+            scripts/test-key-ios.sh "$keys" "$(jq -r .expo.ios.bundleIdentifier app.json)"
+            CERTIFICATE="$(base64 -i "$keys/key.p12")"
+            PROFILE="$(base64 -i "$keys/app.mobileprovision")"
+          fi
+          python3 scripts/sign-ios.py LittleMonkey.xcarchive LittleMonkey.entitlements "$IPA"
+      - name: Keep the test build
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: test-ipa
+          path: ${{ env.IPA }}
           if-no-files-found: error
           retention-days: 7

@@ -10,11 +10,11 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "app.littlemonkey.mobile",
+      "config": {
+        "usesNonExemptEncryption": false
+      },
       "infoPlist": {
-        "NSCameraUsageDescription": "Scan a Little Monkey pairing code or capture an image.",
-        "NSLocalNetworkUsageDescription": "Reach your own Little Monkey node on this network.",
-        "NSMicrophoneUsageDescription": "Record a voice note for your capture queue.",
-        "NSPhotoLibraryUsageDescription": "Choose an image for your capture queue."
+        "NSLocalNetworkUsageDescription": "Little Monkey connects over this network to your own computer, where the AI runs."
       }
     },
     "android": {
@@ -34,6 +34,7 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "./plugins/withoutPushEntitlement",
       [
         "expo-secure-store",
         {
@@ -44,7 +45,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Allow Little Monkey to record voice captures.",
+          "microphonePermission": "Little Monkey uses the microphone to record voice notes that you save on your computer.",
           "enableBackgroundRecording": false,
           "enableBackgroundPlayback": false
         }
@@ -52,8 +53,8 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Little Monkey to scan pairing codes and capture images.",
-          "microphonePermission": "Allow Little Monkey to record voice captures.",
+          "cameraPermission": "Little Monkey uses the camera to scan the pairing code on your computer and to take pictures that you save there.",
+          "microphonePermission": "Little Monkey uses the microphone to record voice notes that you save on your computer.",
           "recordAudioAndroid": true,
           "barcodeScannerEnabled": true
         }
@@ -61,8 +62,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow Little Monkey to choose images for your capture queue.",
-          "cameraPermission": "Allow Little Monkey to capture images for your queue.",
+          "photosPermission": "Little Monkey shows your photos so that you can choose pictures to save on your computer.",
+          "cameraPermission": "Little Monkey uses the camera to scan the pairing code on your computer and to take pictures that you save there.",
           "microphonePermission": false
         }
       ],
