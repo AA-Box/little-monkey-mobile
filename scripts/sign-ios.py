@@ -25,7 +25,7 @@ def run(*command):
     done = subprocess.run([str(part) for part in command], capture_output=True)
     if done.returncode != 0:
         # The arguments can hold a password, so only the name is shown.
-        raise SystemExit(f"::error::{' '.join(command[:2])} failed: {done.stderr.decode(errors='replace').strip()}")
+        raise SystemExit(f"::error::{' '.join(command[:2])} failed: {(done.stderr or done.stdout).decode(errors='replace').strip()}")
     return done.stdout
 
 
@@ -97,8 +97,10 @@ def main(archive, asked_file, ipa):
         run("codesign", "--verify", "--deep", "--strict", app)
 
         # With these, App Store Connect can name the lines in a crash report.
+        symbols = work / "ipa/Symbols"
+        symbols.mkdir()
         for dsym in sorted(pathlib.Path(archive, "dSYMs").glob("*.dSYM")):
-            run("xcrun", "symbols", "-noTextInSOD", "-noDaemon", "-arch", "all", "-symbolsPackageDir", work / "ipa/Symbols", dsym)
+            run("xcrun", "symbols", "-noTextInSOD", "-noDaemon", "-arch", "all", "-symbolsPackageDir", symbols, dsym)
 
         shutil.make_archive(str(work / "app"), "zip", work / "ipa")
         shutil.move(work / "app.zip", ipa)

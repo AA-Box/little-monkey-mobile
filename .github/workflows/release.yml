@@ -277,6 +277,34 @@ jobs:
             PROFILE="$(base64 -i "$keys/app.mobileprovision")"
           fi
           python3 scripts/sign-ios.py LittleMonkey.xcarchive LittleMonkey.entitlements "$IPA"
+      - name: Upload the app and wait until Apple has looked at it
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          key="$RUNNER_TEMP/key.p8"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$KEY" > "$key"
+          connect() { xcrun altool "$@" --api-key "$KEY_ID" --api-issuer "$ISSUER_ID" --p8-file-path "$key" 2>&1; }
+
+          # Some versions of altool end without an error when Apple refuses the
+          # app, so what it says counts as well.
+          if ! connect --upload-package "$IPA" | tee upload.log || ! grep -q 'UPLOAD SUCCEEDED' upload.log; then
+            echo "::error::App Store Connect did not take the app. The reason is above."
+            exit 1
+          fi
+          delivery="$(sed -n 's/.*Delivery UUID: *\([0-9A-Fa-f-]*\).*/\1/p' upload.log | head -n 1)"
+          if ! connect --build-status --delivery-id "$delivery" --wait | tee status.log || grep -Eqw 'INVALID|FAILED' status.log; then
+            echo "::error::The app was uploaded, but Apple could not process it. The reason is above, or in App Store Connect under TestFlight."
+            exit 1
+          elif grep -qw VALID status.log; then
+            echo "::notice::The app is in App Store Connect and can be tested with TestFlight."
+          else
+            echo "::warning::The app was uploaded. Look in App Store Connect under TestFlight whether it is ready."
+          fi
       - name: Keep the test build
         if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
