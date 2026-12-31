@@ -114,7 +114,7 @@ gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile
 
 Everybody can read the runs of this repository, with their logs and files. So `release.yml` only builds the iOS app here, without a signature. The private repository [little-monkey-mobile-release](https://github.com/AA-Box/little-monkey-mobile-release) holds the keys for Apple, signs the app and uploads it. **Never add these keys to this repository.**
 
-It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the rest on your computer, without a Mac: the private key, the certificate, the profile and the six secrets. Run these commands in a checkout of that repository.
+It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the rest on your computer, without a Mac: the private key, the certificate, the profile and the six secrets. Run these commands in a checkout of that repository. If your login belongs to several teams, first choose the right one at the top right of App Store Connect; the helper changes nothing in another.
 
 1. **Admin key.** In App Store Connect under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Admin** and download it. Only this role may make certificates. It is needed for a minute and never becomes a secret.
 
@@ -124,7 +124,7 @@ It needs a paid membership in the [Apple Developer Program](https://developer.ap
    python3 scripts/ios_release.py get
    ```
 
-   It asks for the issuer ID, which stands above the list of keys. Afterwards **revoke the Admin key** on the same page.
+   It asks for the issuer ID, which stands above the list of keys. Afterwards **revoke this Admin key** on the same page.
 
 2. **Developer key.** Make a second team key there with the role **Developer**, which can upload but not publish, and download it.
 
