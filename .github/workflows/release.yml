@@ -1,10 +1,8 @@
 name: Release
 
 # Builds both apps, once for every new version in `app.json`, and publishes
-# nothing. Everybody can read the runs of this repository, so no key comes here.
-# The private repository `little-monkey-mobile-release` takes the apps from here
-# and signs them. It puts the Android app into the releases of this repository
-# and uploads the iOS app to Apple.
+# nothing. Everybody can read the runs of this repository, so no key ever comes
+# here. The apps are signed and published privately.
 on:
   push:
     branches: [main]
@@ -97,7 +95,7 @@ jobs:
         working-directory: android
         run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
       # Gradle signs it with the debug key of the template, which is public. That
-      # is enough to try the app, and the private repository replaces it.
+      # is enough to try the app. A release gets another signature.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: unsigned-android

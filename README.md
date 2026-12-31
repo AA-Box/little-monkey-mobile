@@ -100,108 +100,15 @@ Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` 
 
 The workflow `release.yml` looks at every change of `main`. When `version` in `app.json` has no release yet, it runs `npm run validate` and builds both apps. So a new version number is what makes a release.
 
-Everybody can read the runs of this repository, with their logs and files. So nothing is signed or published here, and this repository has no secrets. The private repository [little-monkey-mobile-release](https://github.com/AA-Box/little-monkey-mobile-release) holds the keys, takes the apps of `main` from here and signs them. **Never add a key to this repository.**
+Everybody can read the runs of this repository, with their logs and files. So both apps are only built here, and are signed and published privately. The Android app then appears in the [releases](https://github.com/AA-Box/little-monkey-mobile/releases) by itself. **Never add a key, a certificate or a password to this repository.**
 
-A pull request that changes the workflow builds both apps too. Its APK is the file `unsigned-android` of the run and can be tried on a phone. It has the debug key that every Expo project has, so uninstall the released app first; that deletes its data.
+A pull request that changes the workflow or a plugin builds both apps too. Its APK is the file `unsigned-android` of the run and can be tried on a phone. It has the debug key that every Expo project has, so uninstall the released app first; that deletes its data.
 
-### Android
+### What Apple asks about the app
 
-The private repository looks every half hour for a version without a release. Once the app is built, it signs it, compares the key with that of the last release and publishes it here. Nobody has to start anything. If something is missing, it opens an issue there, tries again each time, and closes the issue when the release is out. To release without waiting:
-
-```sh
-gh workflow run android.yml --repo AA-Box/little-monkey-mobile-release -f mode=publish
-```
-
-It needs these, once:
-
-1. **Signing key.** Android accepts an update only when it is signed with the same key as the installed app, so keep the file and its password in a safe place outside any repository; nobody can replace them. This is how it was made:
-
-   ```sh
-   keytool -genkeypair -storetype PKCS12 -keystore little-monkey.p12 -alias little-monkey -keyalg RSA -keysize 4096 -validity 10950 -dname "CN=Little Monkey"
-   ```
-
-   Set it in the private repository. The second command asks for the password:
-
-   ```sh
-   base64 -w0 little-monkey.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo AA-Box/little-monkey-mobile-release
-   gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile-release
-   ```
-
-2. **Access to the releases.** A GitHub App that may write the contents of this repository and nothing else. Use an app and not a personal token: a token of an owner could change `main` without a review. [This page](https://github.com/organizations/AA-Box/settings/apps/new?name=little-monkey-mobile-release&url=https://github.com/AA-Box/little-monkey-mobile&public=false&webhook_active=false&contents=write) is filled in already; create the app, make a private key at the bottom of its page, and under **Install App** install it for **Only select repositories** with `little-monkey-mobile`. Then set both, and delete the file. The first command asks for the app ID, which stands at the top of the app's page:
-
-   ```sh
-   gh variable set RELEASE_APP_ID --repo AA-Box/little-monkey-mobile-release
-   gh secret set RELEASE_APP_KEY --repo AA-Box/little-monkey-mobile-release < "$(ls -t ~/Downloads/*.private-key.pem | head -n 1)"
-   ```
-
-3. **Trial.** This signs the last release again, compares the keys and asks for access. It publishes nothing:
-
-   ```sh
-   gh workflow run android.yml --repo AA-Box/little-monkey-mobile-release -f mode=check
-   ```
-
-### iOS
-
-The private repository signs the iOS app and uploads it to Apple, but only when you start it. It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the private key, checks what comes from Apple and sets the six secrets, on your computer and without a Mac. Run these commands in a checkout of that repository. If your login belongs to several teams, first choose the right one at the top right of both websites.
-
-1. **Private key.** This makes the folder `~/little-monkey-ios-keys`, which only you can read, with the private key and the request for the certificate:
-
-   ```sh
-   python3 scripts/ios_release.py prepare
-   ```
-
-2. **Certificate and profile.** On Apple's website for developers:
-
-   1. Register an [App ID](https://developer.apple.com/account/resources/identifiers/add/bundleId) with the explicit bundle ID `app.littlemonkey.mobile`. It needs no capability.
-   2. Make a [certificate](https://developer.apple.com/account/resources/certificates/add) of the type **Apple Distribution**. Upload `~/little-monkey-ios-keys/distribution.csr` when it asks for a request, and download the certificate.
-   3. Make a [profile](https://developer.apple.com/account/resources/profiles/add) of the type **App Store Connect** for this App ID and this certificate, and download it.
-
-   Move both files into the folder. If your browser saves downloads somewhere else than in `~/Downloads`, change the path:
-
-   ```sh
-   mv "$(ls -t ~/Downloads/*.cer | head -n 1)" "$(ls -t ~/Downloads/*.mobileprovision | head -n 1)" ~/little-monkey-ios-keys/
-   ```
-
-3. **App.** In App Store Connect under [Apps](https://appstoreconnect.apple.com/apps) add a new app for iOS with this bundle ID. Its name has to be free in the App Store; the SKU can be any text.
-4. **Developer key.** Under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Developer**, which can upload but not publish, and download it.
-
-   ```sh
-   mv "$(ls -t ~/Downloads/AuthKey_*.p8 | head -n 1)" ~/little-monkey-ios-keys/upload/
-   ```
-
-5. **Secrets.** This checks that everything fits together, and stops if the repository is not private. It asks for the issuer ID, which stands above the list of keys:
-
-   ```sh
-   python3 scripts/ios_release.py set
-   ```
-
-Instead of step 2, the helper can make the App ID, the certificate and the profile by itself. For that it needs a team key with the role **Admin**, because no weaker one may make certificates. The key never becomes a secret. **Revoke it** on the same page afterwards:
-
-```sh
-mv "$(ls -t ~/Downloads/AuthKey_*.p8 | head -n 1)" ~/little-monkey-ios-keys/admin/
-python3 scripts/ios_release.py get
-```
-
-For each release, once `release.yml` has built the version on `main`:
-
-```sh
-python3 scripts/ios_release.py sign check
-python3 scripts/ios_release.py sign upload
-```
-
-`check` signs the app and lets Apple look at it without uploading it. `upload` asks first, puts it into App Store Connect and ends when Apple has processed it, which can take half an hour. Both take the newest iOS app of `main`, which is kept for 30 days. If there is none, for example because Android already has this version, they offer to build it. Apple takes every build number only once, so uploading the same version again needs a new build:
-
-```sh
-gh workflow run release.yml --repo AA-Box/little-monkey-mobile --ref main -f ios=true
-```
-
-The certificate and the profile are valid for a year. Afterwards rename the folder `~/little-monkey-ios-keys` and repeat the steps; unlike on Android, a new certificate can replace the old one. An app that is installed from the App Store does not notice.
-
-**TestFlight.** An uploaded build can be tested without a review by up to 100 people who have a role in your App Store Connect team: add them to an internal group under **TestFlight**. A build stops working after 90 days. A public link for others needs a review of the first build.
-
-**App Review.** Neither a public link nor the App Store is possible before a reviewer can use the app, and without a computer it shows only how to connect one. A code in the review notes does not help: it works once, for at most an hour, and the app refuses a longer one. The reviewer needs a node on the internet that makes a new code on demand, or a demo mode, which Apple has to agree to first.
-
-**What Apple asks about the app.** `app.json` answers the question about encryption with no (`usesNonExemptEncryption`): the connection uses the TLS of iOS, and what the app computes itself, HMAC and SHA-256, only proves identity and integrity. The privacy manifest is put together from those of the packages when the pods are installed. A package that comes compiled is left out there, so `privacyManifests` in `app.json` holds what `expo-file-system` declares. The app sends nothing to its developers, so the answer to the privacy questions is **Data Not Collected**. `plugins/withoutPushEntitlement.js` removes the entitlement for push messages, which Expo adds and the app does not use; Apple may point that out by e-mail, and nothing has to be done.
+- **Encryption.** `app.json` says no (`usesNonExemptEncryption`): the connection uses the TLS of iOS, and what the app computes itself, HMAC and SHA-256, only proves identity and integrity.
+- **Privacy manifest.** It is put together from those of the packages when the pods are installed. A package that comes compiled is left out there, so `privacyManifests` in `app.json` holds what `expo-file-system` declares.
+- **Push messages.** `plugins/withoutPushEntitlement.js` removes the entitlement for them, which Expo adds and the app does not use.
 
 ## Edge to edge
 
