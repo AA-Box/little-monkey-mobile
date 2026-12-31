@@ -15,12 +15,16 @@ import {
 
 export interface NodeTransport {
   readonly mode: 'demo' | 'remote';
+  /** The number that the next request will carry, where requests have one. */
+  readonly nextSequence?: number;
   checkHealth(): Promise<boolean>;
   listSessions(): Promise<SessionSummary[]>;
   listMessages(sessionId: string): Promise<ChatMessage[]>;
-  sendMessage(sessionId: string, text: string): Promise<ChatMessage>;
+  /** `earlier` is the chat before this prompt, for the model to know it. */
+  sendMessage(sessionId: string, text: string, earlier?: readonly ChatMessage[]): Promise<ChatMessage>;
   listRuns(): Promise<RunSummary[]>;
-  listRunEvents(runId: string): Promise<RunEventSummary[]>;
+  /** The events of a run, or only those behind `after`. */
+  listRunEvents(runId: string, after?: number): Promise<RunEventSummary[]>;
   fetchArtifact(runId: string, artifactId: string): Promise<RemoteArtifact>;
   cancelRun(runId: string): Promise<void>;
   engageKillSwitch(): Promise<void>;

@@ -138,8 +138,8 @@ describe('the pairing code', () => {
   });
 
   it('names an unknown version instead of guessing its fields', () => {
-    expect(() => parsePairingInvitation(code({ v: 2, token: 'x' }))).toThrow(/version 2/);
-    expect(() => parsePairingInvitation(invitationJson({ protocol_version: 2 }))).toThrow(/version 2/);
+    expect(() => parsePairingInvitation(code({ v: 3, token: 'x' }))).toThrow(/version 3/);
+    expect(() => parsePairingInvitation(invitationJson({ protocol_version: 3 }))).toThrow(/version 3/);
   });
 
   it('leads only to an HTTPS host', () => {

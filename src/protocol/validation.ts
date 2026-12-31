@@ -3,7 +3,7 @@ import {
   PairingGrant,
   PairingInvitation,
   DeviceCapability,
-  REMOTE_PROTOCOL_VERSION,
+  REMOTE_PROTOCOL_VERSIONS,
   RemoteScopes,
 } from '../domain/types';
 import { certificateFingerprint, urlSafeBase64ToBytes } from './crypto';
@@ -148,7 +148,7 @@ function parseShortCode(code: string): PairingInvitation {
   }
   const source = object(decoded, 'Pairing code');
   // Before the fields, which another version may name differently.
-  requireProtocolVersion(number(source.v, 'Pairing code version'));
+  const version = supportedVersion(source.v, 'Pairing code version');
   if (
     Object.keys(source).length !== PAIRING_CODE_FIELDS.length ||
     !PAIRING_CODE_FIELDS.every((field) => field in source)
@@ -156,7 +156,7 @@ function parseShortCode(code: string): PairingInvitation {
     throw new Error('Pairing code does not have the fields of its version.');
   }
   return {
-    protocol_version: REMOTE_PROTOCOL_VERSION,
+    protocol_version: version,
     runner_id: id(source.r, 'runner_id'),
     runner_url: string(source.u, 'runner_url').replace(/\/$/, ''),
     server_certificate_pem: null,
@@ -178,14 +178,14 @@ function parseFullInvitation(raw: unknown): PairingInvitation {
     }
   }
   const source = object(decoded, 'Pairing invitation');
-  requireProtocolVersion(number(source.protocol_version, 'protocol_version'));
+  const version = supportedVersion(source.protocol_version, 'protocol_version');
   const pem = string(source.server_certificate_pem, 'server_certificate_pem');
   const fingerprint = string(source.server_certificate_sha256, 'server_certificate_sha256').toLowerCase();
   if (certificateFingerprint(pem) !== fingerprint) {
     throw new Error('Certificate contents do not match the pinned identity.');
   }
   return {
-    protocol_version: REMOTE_PROTOCOL_VERSION,
+    protocol_version: version,
     runner_id: id(source.runner_id, 'runner_id'),
     runner_url: string(source.runner_url, 'runner_url').replace(/\/$/, ''),
     server_certificate_pem: pem,
@@ -197,10 +197,12 @@ function parseFullInvitation(raw: unknown): PairingInvitation {
   };
 }
 
-function requireProtocolVersion(version: number): void {
-  if (version !== REMOTE_PROTOCOL_VERSION) {
-    throw new Error(`Unsupported protocol version ${version}. Update the app and the node.`);
+function supportedVersion(value: unknown, label: string): number {
+  const version = number(value, label);
+  if (!REMOTE_PROTOCOL_VERSIONS.includes(version)) {
+    throw new Error(`Unsupported protocol version ${version}. Update this app and Little Monkey on the computer.`);
   }
+  return version;
 }
 
 function parseGrant(source: Record<string, unknown>): PairingGrant {
@@ -261,7 +263,7 @@ export function parsePairAcceptResponse(
   // proved the pinned certificate is the one that decides it.
   const { grant } = invitation;
   if (
-    response.protocol_version !== REMOTE_PROTOCOL_VERSION ||
+    response.protocol_version !== invitation.protocol_version ||
     response.runner_id !== invitation.runner_id ||
     (grant &&
       (!isSubset(granted.scopes, grant.scopes) ||

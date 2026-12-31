@@ -37,6 +37,7 @@ function validProfile(value: unknown): boolean {
   if (!record(value) || (value.mode !== 'demo' && value.mode !== 'remote')) return false;
   const scopes = value.scopes;
   return (
+    (value.protocolVersion === undefined || finiteNumber(value.protocolVersion)) &&
     string(value.alias) &&
     string(value.runnerId) &&
     string(value.runnerUrl) &&
@@ -72,7 +73,7 @@ function validMessages(value: unknown): boolean {
       ['user', 'assistant', 'system'].includes(String(message.role)) &&
       string(message.text) &&
       finiteNumber(message.createdAtMs) &&
-      ['sent', 'queued', 'failed'].includes(String(message.delivery)),
+      ['sent', 'sending', 'queued', 'failed'].includes(String(message.delivery)),
     ),
   );
 }

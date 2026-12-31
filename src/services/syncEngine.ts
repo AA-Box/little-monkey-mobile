@@ -1,4 +1,4 @@
-import { DeviceCapability, QueueItem } from '../domain/types';
+import { ChatMessage, DeviceCapability, QueueItem } from '../domain/types';
 import { NodeTransport } from '../protocol/transport';
 
 export interface SyncResult {
@@ -12,9 +12,10 @@ export async function flushQueue(
   reachable: boolean,
   capabilities: readonly DeviceCapability[],
   transport: NodeTransport,
+  earlier: (sessionId: string) => readonly ChatMessage[] = () => [],
 ): Promise<SyncResult> {
   if (!reachable) {
-    return { sentIds: [], failed: items, blockedReason: 'Node is offline; queued work was not executed.' };
+    return { sentIds: [], failed: items, blockedReason: 'The computer is not reachable. Nothing was sent.' };
   }
 
   const sentIds: string[] = [];
@@ -31,7 +32,7 @@ export async function flushQueue(
     }
     try {
       if (item.payload.kind === 'chat') {
-        await transport.sendMessage(item.payload.sessionId, item.payload.text);
+        await transport.sendMessage(item.payload.sessionId, item.payload.text, earlier(item.payload.sessionId));
       } else if (item.payload.kind === 'capture') {
         await transport.sendCapture(item.payload.capture);
       } else {

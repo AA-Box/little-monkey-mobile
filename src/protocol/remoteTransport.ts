@@ -9,13 +9,14 @@ import {
   NodeProfile,
   PairAcceptResponse,
   PairingInvitation,
-  REMOTE_PROTOCOL_VERSION,
   RemoteArtifact,
   RunEventSummary,
   RunSummary,
   SavedWorkflow,
   SessionSummary,
 } from '../domain/types';
+import { approvalRisk, proposedOperation } from '../services/chatRun';
+import { withContext, withoutContext } from '../services/chatContext';
 import { bytesToUrlSafeBase64, sha256Hex, signCanonicalRequest } from './crypto';
 import { verifiedArtifactBytes } from './artifacts';
 import { CertificateMismatchError, HttpResponse, PinnedHttpClient, PinningUnavailableError } from './http';
@@ -95,6 +96,25 @@ function runFromJson(value: unknown): RunSummary {
   };
 }
 
+const ENDED: ReadonlySet<RunSummary['status']> = new Set(['completed', 'failed', 'cancelled', 'needs_reconciliation'] as const);
+
+/** A run can hold more events than one answer carries. */
+const EVENT_PAGE = 1_000;
+const MAX_EVENT_PAGES = 20;
+const SILENT_AFTER_MS = 5_000;
+
+/** The node titles a chat with the beginning of its first prompt. */
+function sessionTitle(value: unknown): string {
+  return withoutContext(String(value ?? ''))
+    .replace(/\s*… \(truncated for durable event\)$/, '…')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
 /** The node has used up the token when it answers. If its answer cannot be
  * used, the person has to know that the node now lists a device. */
 function readAcceptance(response: HttpResponse, invitation: PairingInvitation): PairAcceptResponse {
@@ -125,7 +145,7 @@ export async function acceptRemoteInvitation(
     expectedCertificateSha256: invitation.server_certificate_sha256,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      protocol_version: REMOTE_PROTOCOL_VERSION,
+      protocol_version: invitation.protocol_version,
       pairing_id: invitation.pairing_id,
       pairing_token: invitation.pairing_token,
       device_name: deviceName,
@@ -137,6 +157,7 @@ export async function acceptRemoteInvitation(
   const accepted = readAcceptance(response, invitation);
   const profile: NodeProfile = {
     mode: 'remote',
+    protocolVersion: accepted.protocol_version,
     alias,
     runnerId: accepted.runner_id,
     runnerUrl: invitation.runner_url,
@@ -158,15 +179,51 @@ export async function acceptRemoteInvitation(
 
 export class RemoteNodeTransport implements NodeTransport {
   readonly mode = 'remote' as const;
+  /** Settles when the last request that was asked for has its answer. */
+  private last: Promise<unknown> = Promise.resolve();
+  private sequence: number;
 
   constructor(
     private readonly profile: NodeProfile,
     private readonly deviceSecret: string,
     private readonly client: PinnedHttpClient,
-    private readonly sequenceChanged: (nextSequence: number) => void = () => undefined,
-  ) {}
+  ) {
+    // The node only asks that the number grows. The time does, also when the
+    // system ended the app before the last number could be saved.
+    this.sequence = Math.max(profile.nextSequence, Date.now());
+  }
 
-  private async call(
+  /** The number that the next request will carry. */
+  get nextSequence(): number {
+    return this.sequence;
+  }
+
+  /** One request at a time. The node refuses a number that is not higher than
+   * the last one it saw, and two requests that are on their way together can
+   * arrive in either order. */
+  private call(
+    method: 'GET' | 'POST' | 'DELETE',
+    pathAndQuery: string,
+    payload?: JsonObject,
+  ): Promise<unknown> {
+    const answer = this.last.then(async () => {
+      try {
+        return await this.send(method, pathAndQuery, payload);
+      } catch (error) {
+        // The node looks at the number before anything else happens, so this
+        // request did nothing there. It is sent once more, well above.
+        if (!(error instanceof RemoteApiError) || error.status !== 409 || !/sequence was already passed/i.test(error.message)) {
+          throw error;
+        }
+        this.sequence = Math.max(this.sequence, Date.now()) + 60 * 60 * 1000;
+        return this.send(method, pathAndQuery, payload);
+      }
+    });
+    this.last = answer.catch(() => undefined);
+    return answer;
+  }
+
+  private async send(
     method: 'GET' | 'POST' | 'DELETE',
     pathAndQuery: string,
     payload?: JsonObject,
@@ -175,15 +232,15 @@ export class RemoteNodeTransport implements NodeTransport {
       throw new Error('Remote path is outside the versioned API.');
     }
     const body = payload ? JSON.stringify(payload) : '';
-    const sequence = this.profile.nextSequence;
-    this.profile.nextSequence += 1;
-    this.sequenceChanged(this.profile.nextSequence);
+    const sequence = this.sequence;
+    this.sequence += 1;
     const timestampMs = Date.now();
     const nonce = bytesToUrlSafeBase64(getRandomBytes(18));
     const commandId = `cmd-${bytesToUrlSafeBase64(getRandomBytes(18))}`;
     const signature = signCanonicalRequest(
       this.deviceSecret,
       {
+        protocolVersion: this.profile.protocolVersion ?? 1,
         deviceId: this.profile.deviceId,
         secretGeneration: this.profile.secretGeneration,
         sequence,
@@ -212,6 +269,7 @@ export class RemoteNodeTransport implements NodeTransport {
     } as const;
 
     let lastError: unknown;
+    const startedAtMs = Date.now();
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const response = await this.client.request(request);
@@ -236,6 +294,10 @@ export class RemoteNodeTransport implements NodeTransport {
           throw error;
         }
         lastError = error;
+        // A computer that is switched off does not refuse the connection, it says
+        // nothing. Asking again would only take as long once more.
+        if (Date.now() - startedAtMs > SILENT_AFTER_MS) break;
+        if (attempt < 2) await wait(150 * 2 ** attempt);
       }
     }
     throw new NodeUnreachableError(lastError instanceof Error ? lastError.message : '');
@@ -246,8 +308,11 @@ export class RemoteNodeTransport implements NodeTransport {
       await this.call('GET', '/v1/remote/runs');
       return true;
     } catch (error) {
-      if (error instanceof DeviceRevokedError || error instanceof CertificateMismatchError) throw error;
-      return false;
+      if (error instanceof NodeUnreachableError) return false;
+      // The node is there; it only does not show its runs to this phone.
+      if (error instanceof RemoteApiError && error.status === 403) return true;
+      // Everything else has a reason that the person has to see.
+      throw error;
     }
   }
 
@@ -258,8 +323,8 @@ export class RemoteNodeTransport implements NodeTransport {
           const item = asObject(value);
           return {
             id: String(item.id ?? ''),
-            title: String(item.title ?? 'Untitled session'),
-            modelLabel: String(item.model_label ?? 'Node default'),
+            title: sessionTitle(item.title),
+            modelLabel: String(item.model_label ?? ''),
             updatedAtMs: Number(item.updated_at_ms ?? 0),
             unreadCount: Number(item.unread_count ?? 0),
           };
@@ -279,20 +344,21 @@ export class RemoteNodeTransport implements NodeTransport {
             id: String(item.id ?? ''),
             sessionId,
             role,
-            text: String(item.text ?? ''),
+            text: role === 'user' ? withoutContext(String(item.text ?? '')) : String(item.text ?? ''),
             createdAtMs: Number(item.created_at_ms ?? 0),
             delivery: 'sent',
+            ...(role === 'user' && item.task_state === 'queued' ? { awaitingReply: true } : {}),
           };
         })
       : [];
   }
 
-  async sendMessage(sessionId: string, text: string): Promise<ChatMessage> {
+  async sendMessage(sessionId: string, text: string, earlier: readonly ChatMessage[] = []): Promise<ChatMessage> {
     const data = asObject(
       await this.call(
         'POST',
         `/v1/remote/mobile/sessions/${encodeURIComponent(sessionId)}/messages`,
-        { text },
+        { text: withContext(earlier, text) },
       ),
     );
     const message = asObject(data.message);
@@ -303,6 +369,7 @@ export class RemoteNodeTransport implements NodeTransport {
       text,
       createdAtMs: Number(message.created_at_ms ?? Date.now()),
       delivery: 'sent',
+      awaitingReply: true,
     };
   }
 
@@ -311,26 +378,35 @@ export class RemoteNodeTransport implements NodeTransport {
     return Array.isArray(data.runs) ? data.runs.map(runFromJson) : [];
   }
 
-  async listRunEvents(runId: string): Promise<RunEventSummary[]> {
-    const data = asObject(
-      await this.call(
-        'GET',
-        `/v1/remote/runs/${encodeURIComponent(runId)}/events?after=0&limit=1000`,
-      ),
-    );
-    return Array.isArray(data.events)
-      ? data.events.map((value): RunEventSummary => {
-          const event = asObject(value);
-          const envelope = asObject(event.event);
-          return {
-            runId,
-            sequence: Number(event.sequence ?? 0),
-            occurredAtMs: Number(event.occurred_at_ms ?? 0),
-            type: String(envelope.type ?? 'unknown'),
-            payload: asObject(envelope.payload),
-          };
-        })
-      : [];
+  async listRunEvents(runId: string, after = 0): Promise<RunEventSummary[]> {
+    const events: RunEventSummary[] = [];
+    let cursor = after;
+    for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
+      const data = asObject(
+        await this.call(
+          'GET',
+          `/v1/remote/runs/${encodeURIComponent(runId)}/events?after=${cursor}&limit=${EVENT_PAGE}`,
+        ),
+      );
+      const loaded = Array.isArray(data.events)
+        ? data.events.map((value): RunEventSummary => {
+            const event = asObject(value);
+            const envelope = asObject(event.event);
+            return {
+              runId,
+              sequence: Number(event.sequence ?? 0),
+              occurredAtMs: Number(event.occurred_at_ms ?? 0),
+              type: String(envelope.type ?? 'unknown'),
+              payload: asObject(envelope.payload),
+            };
+          })
+        : [];
+      events.push(...loaded);
+      const next = loaded.at(-1)?.sequence ?? cursor;
+      if (loaded.length < EVENT_PAGE || next <= cursor) break;
+      cursor = next;
+    }
+    return events;
   }
 
   async fetchArtifact(runId: string, artifactId: string): Promise<RemoteArtifact> {
@@ -369,7 +445,8 @@ export class RemoteNodeTransport implements NodeTransport {
   async listApprovals(runs: RunSummary[]): Promise<ApprovalRequest[]> {
     const approvals = await Promise.all(
       runs
-        .filter((run) => run.pendingApprovalCount > 0)
+        // The node goes on listing what nobody answered after the run is over.
+        .filter((run) => run.pendingApprovalCount > 0 && !ENDED.has(run.status))
         .map(async (run) => {
           const evidence = this.profile.capabilities.includes('view_events')
             ? await this.listRunEvents(run.runId).catch(() => [] as RunEventSummary[])
@@ -378,12 +455,13 @@ export class RemoteNodeTransport implements NodeTransport {
             await this.call('GET', `/v1/remote/runs/${encodeURIComponent(run.runId)}/approvals`),
           );
           return Array.isArray(data.approvals)
-            ? data.approvals.map((value): ApprovalRequest => {
+            ? data.approvals.filter((value) => !(Number(asObject(value).expires_at_ms ?? Infinity) <= Date.now())).map((value): ApprovalRequest => {
                 const item = asObject(value);
                 const requestId = String(item.request_id ?? '');
                 const requestEvent = evidence.find(
                   (event) => event.type === 'permission_requested' && event.payload.request_id === requestId,
                 );
+                const operation = proposedOperation(evidence, requestEvent?.payload.tool_call_id);
                 const risk = requestEvent?.payload.risk_level;
                 return {
                   requestId,
@@ -391,11 +469,13 @@ export class RemoteNodeTransport implements NodeTransport {
                   operationSha256: String(item.operation_sha256 ?? ''),
                   title: String(item.tool_name ?? 'Tool approval'),
                   detail:
-                    typeof requestEvent?.payload.detail === 'string'
+                    operation?.detail ||
+                    (typeof requestEvent?.payload.detail === 'string'
                       ? requestEvent.payload.detail
-                      : `Tool call ${String(item.tool_call_id ?? 'unknown')}. Detailed event evidence was not granted to this device.`,
+                      : 'This phone may not see what exactly it does. Look at it on the computer.'),
+                  ...(operation ? { operation: operation.text } : {}),
                   requestedAtMs: requestEvent?.occurredAtMs ?? Number(item.expires_at_ms ?? Date.now()) - 60_000,
-                  risk: risk === 'low' || risk === 'medium' || risk === 'high' ? risk : 'high',
+                  risk: approvalRisk(risk),
                   state: 'pending',
                 };
               })

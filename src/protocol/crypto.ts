@@ -4,6 +4,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 
 export interface SigningFields {
+  protocolVersion: number;
   deviceId: string;
   secretGeneration: number;
   sequence: number;
@@ -29,7 +30,7 @@ export function canonicalRequest(
   body: string,
 ): string {
   return [
-    '1',
+    fields.protocolVersion.toString(),
     method.toUpperCase(),
     pathAndQuery,
     fields.deviceId,

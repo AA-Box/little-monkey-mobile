@@ -149,7 +149,7 @@ describe('a phone that the node removed', () => {
     const revoked = answering({ status: 401, ok: false, body: { message: 'Remote device is revoked' } });
     await expect(revoked.checkHealth()).rejects.toBeInstanceOf(DeviceRevokedError);
     const stale = answering({ status: 401, ok: false, body: { message: 'Remote key generation is stale' } });
-    expect(await stale.checkHealth()).toBe(false);
+    await expect(stale.checkHealth()).rejects.toThrow('Remote key generation is stale');
     const silent = answering(new TypeError('Network request failed'));
     expect(await silent.checkHealth()).toBe(false);
     await expect(silent.listRunEvents('run-one')).rejects.toBeInstanceOf(NodeUnreachableError);

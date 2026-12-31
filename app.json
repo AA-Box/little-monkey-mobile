@@ -6,8 +6,7 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "littlemonkey",
-    "userInterfaceStyle": "dark",
-    "backgroundColor": "#08111F",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "app.littlemonkey.mobile",
@@ -68,6 +67,25 @@
         }
       ],
       "expo-document-picker",
+      [
+        "expo-navigation-bar",
+        {
+          "enforceContrast": false
+        }
+      ],
+      "expo-system-ui",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "imageWidth": 180,
+          "backgroundColor": "#FFFFFF",
+          "dark": {
+            "image": "./assets/splash.png",
+            "backgroundColor": "#12161C"
+          }
+        }
+      ],
       "expo-notifications",
       "expo-font",
       "expo-asset"

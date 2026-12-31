@@ -15,7 +15,7 @@ describe('remote mobile protocol boundary', () => {
   });
 
   it('binds signatures to method, path, body digest and replay fields', () => {
-    const fields = { deviceId: 'device-one', secretGeneration: 1, sequence: 4, timestampMs: 10, nonce: 'nonce-value-123456' };
+    const fields = { protocolVersion: 1, deviceId: 'device-one', secretGeneration: 1, sequence: 4, timestampMs: 10, nonce: 'nonce-value-123456' };
     const canonical = canonicalRequest(fields, 'post', '/v1/remote/runs/run-one/cancel', '{"reason":null}');
     expect(canonical.split('\n')).toEqual([
       '1',
