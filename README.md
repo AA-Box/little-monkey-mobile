@@ -98,23 +98,51 @@ Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` 
 
 ## Releasing
 
-The workflow `release.yml` looks at every change of `main`. When `version` in `app.json` has no release yet, it runs `npm run validate`, builds both apps, and signs the Android app and publishes it as a release with that version. So a new version number is what makes a release. Pull requests that change the workflow get a test APK instead, signed with a key that exists only for that run.
+The workflow `release.yml` looks at every change of `main`. When `version` in `app.json` has no release yet, it runs `npm run validate` and builds both apps. So a new version number is what makes a release.
+
+Everybody can read the runs of this repository, with their logs and files. So nothing is signed or published here, and this repository has no secrets. The private repository [little-monkey-mobile-release](https://github.com/AA-Box/little-monkey-mobile-release) holds the keys, takes the apps of `main` from here and signs them. **Never add a key to this repository.**
+
+A pull request that changes the workflow builds both apps too. Its APK is the file `unsigned-android` of the run and can be tried on a phone. It has the debug key that every Expo project has, so uninstall the released app first; that deletes its data.
 
 ### Android
 
-It needs a signing key, once. Android accepts an update only when it is signed with the same key as the installed app, so keep the file and its password in a safe place outside this repository; nobody can replace them.
+The private repository looks every half hour for a version without a release. Once the app is built, it signs it, compares the key with that of the last release and publishes it here. Nobody has to start anything. If something is missing, it opens an issue there, tries again each time, and closes the issue when the release is out. To release without waiting:
 
 ```sh
-keytool -genkeypair -storetype PKCS12 -keystore little-monkey.p12 -alias little-monkey -keyalg RSA -keysize 4096 -validity 10950 -dname "CN=Little Monkey"
-base64 -w0 little-monkey.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo AA-Box/little-monkey-mobile
-gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile
+gh workflow run android.yml --repo AA-Box/little-monkey-mobile-release -f mode=publish
 ```
+
+It needs these, once:
+
+1. **Signing key.** Android accepts an update only when it is signed with the same key as the installed app, so keep the file and its password in a safe place outside any repository; nobody can replace them. This is how it was made:
+
+   ```sh
+   keytool -genkeypair -storetype PKCS12 -keystore little-monkey.p12 -alias little-monkey -keyalg RSA -keysize 4096 -validity 10950 -dname "CN=Little Monkey"
+   ```
+
+   Set it in the private repository. The second command asks for the password:
+
+   ```sh
+   base64 -w0 little-monkey.p12 | gh secret set ANDROID_KEYSTORE_BASE64 --repo AA-Box/little-monkey-mobile-release
+   gh secret set ANDROID_KEYSTORE_PASSWORD --repo AA-Box/little-monkey-mobile-release
+   ```
+
+2. **Access to the releases.** A GitHub App that may write the contents of this repository and nothing else. Use an app and not a personal token: a token of an owner could change `main` without a review. [This page](https://github.com/organizations/AA-Box/settings/apps/new?name=little-monkey-mobile-release&url=https://github.com/AA-Box/little-monkey-mobile&public=false&webhook_active=false&contents=write) is filled in already; create the app, make a private key at the bottom of its page, and under **Install App** install it for **Only select repositories** with `little-monkey-mobile`. Then set both, and delete the file. The first command asks for the app ID, which stands at the top of the app's page:
+
+   ```sh
+   gh variable set RELEASE_APP_ID --repo AA-Box/little-monkey-mobile-release
+   gh secret set RELEASE_APP_KEY --repo AA-Box/little-monkey-mobile-release < "$(ls -t ~/Downloads/*.private-key.pem | head -n 1)"
+   ```
+
+3. **Trial.** This signs the last release again, compares the keys and asks for access. It publishes nothing:
+
+   ```sh
+   gh workflow run android.yml --repo AA-Box/little-monkey-mobile-release -f mode=check
+   ```
 
 ### iOS
 
-Everybody can read the runs of this repository, with their logs and files. So `release.yml` only builds the iOS app here, without a signature. The private repository [little-monkey-mobile-release](https://github.com/AA-Box/little-monkey-mobile-release) holds the keys for Apple, signs the app and uploads it. **Never add these keys to this repository.**
-
-It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the rest on your computer, without a Mac: the private key, the certificate, the profile and the six secrets. Run these commands in a checkout of that repository. If your login belongs to several teams, first choose the right one at the top right of App Store Connect; the helper changes nothing in another.
+The private repository signs the iOS app and uploads it to Apple, but only when you start it. It needs a paid membership in the [Apple Developer Program](https://developer.apple.com/programs/). `scripts/ios_release.py` of the private repository makes the rest on your computer, without a Mac: the private key, the certificate, the profile and the six secrets. Run these commands in a checkout of that repository. If your login belongs to several teams, first choose the right one at the top right of App Store Connect; the helper changes nothing in another.
 
 1. **Admin key.** In App Store Connect under [Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api) make a team key with the role **Admin** and download it. The command below takes the newest key from the download folder. Only this role may make certificates. It is needed for a minute and never becomes a secret.
 
