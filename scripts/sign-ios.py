@@ -10,12 +10,12 @@ does not fit together ends here with a reason, before Apple refuses it.
 
 import base64
 import datetime
-import hashlib
 import os
 import pathlib
 import plistlib
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -34,7 +34,10 @@ def refuse(reason):
 
 
 def import_certificate(keychain, file):
-    """Puts the key into a keychain of its own and returns the certificate's SHA-1."""
+    """Puts the key into a keychain of its own.
+
+    Returns the name that codesign knows it by, and the certificates in the file.
+    """
     secret = os.urandom(16).hex()
     run("security", "create-keychain", "-p", secret, keychain)
     run("security", "set-keychain-settings", keychain)
@@ -47,10 +50,12 @@ def import_certificate(keychain, file):
     found = re.findall(r"\b[0-9A-F]{40}\b", run("security", "find-identity", "-p", "codesigning", keychain).decode())
     if len(set(found)) != 1:
         refuse("The .p12 file has to hold one certificate for signing together with its key.")
-    return found[0]
+    pem = run("security", "find-certificate", "-a", "-p", keychain).decode()
+    certificates = re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", pem, re.DOTALL)
+    return found[0], [ssl.PEM_cert_to_DER_cert(certificate) for certificate in certificates]
 
 
-def check_profile(profile, bundle, certificate):
+def check_profile(profile, bundle, certificates):
     """Returns what the profile allows, if it is the right one for this app."""
     allowed = profile["Entitlements"]
     expected = f"{profile['TeamIdentifier'][0]}.{bundle}"
@@ -61,7 +66,7 @@ def check_profile(profile, bundle, certificate):
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     if profile["ExpirationDate"] <= now:
         refuse(f"The profile expired on {profile['ExpirationDate']:%Y-%m-%d}.")
-    if certificate not in [hashlib.sha1(der).hexdigest().upper() for der in profile["DeveloperCertificates"]]:
+    if not set(certificates) & set(profile["DeveloperCertificates"]):
         refuse("The profile was made for another certificate.")
     return allowed
 
@@ -76,11 +81,11 @@ def main(archive, asked_file, ipa):
         info = plistlib.loads((app / "Info.plist").read_bytes())
 
         (work / "key.p12").write_bytes(base64.b64decode(os.environ["CERTIFICATE"]))
-        certificate = import_certificate(keychain, work / "key.p12")
+        identity, certificates = import_certificate(keychain, work / "key.p12")
         embedded = app / "embedded.mobileprovision"
         embedded.write_bytes(base64.b64decode(os.environ["PROFILE"]))
         profile = plistlib.loads(run("security", "cms", "-D", "-i", embedded))
-        allowed = check_profile(profile, info["CFBundleIdentifier"], certificate)
+        allowed = check_profile(profile, info["CFBundleIdentifier"], certificates)
 
         # An archive without a signature has lost what the app asked for.
         asked = plistlib.loads(pathlib.Path(asked_file).read_bytes())
@@ -90,7 +95,7 @@ def main(archive, asked_file, ipa):
         entitlements = work / "entitlements.plist"
         entitlements.write_bytes(plistlib.dumps(asked | {name: allowed[name] for name in own if name in allowed}))
 
-        sign = ("codesign", "--force", "--timestamp=none", "--keychain", keychain, "--sign", certificate)
+        sign = ("codesign", "--force", "--timestamp=none", "--keychain", keychain, "--sign", identity)
         for code in sorted((app / "Frameworks").glob("*")):
             run(*sign, code)
         run(*sign, "--entitlements", entitlements, "--generate-entitlement-der", app)
