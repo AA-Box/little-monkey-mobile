@@ -1,3 +1,4 @@
+import { pairedProfile } from './support/node';
 import { LocalStore, STORED_LIST_LIMITS, type OrdinaryStore } from '../src/storage/localStore';
 import {
   assertSafeForOrdinaryStorage,
@@ -67,6 +68,16 @@ describe('ordinary mobile storage boundary', () => {
       snapshot: { ...emptySnapshot, freshness: { messagesAtMs: {}, runsAtMs: 'yesterday' } },
     });
     expect(await new LocalStore(backing).load()).toBeNull();
+  });
+
+  it('starts without a computer where the demo of 1.1.0 was open, and keeps a real one', async () => {
+    const saved = (mode: string) => {
+      const backing = new MemoryStore();
+      backing.value = JSON.stringify({ schemaVersion: 1, snapshot: { ...emptySnapshot, profile: { ...pairedProfile(), mode } } });
+      return new LocalStore(backing).load();
+    };
+    expect(await saved('demo')).toBeNull();
+    expect((await saved('remote'))?.profile?.runnerId).toBe('runner-one');
   });
 });
 

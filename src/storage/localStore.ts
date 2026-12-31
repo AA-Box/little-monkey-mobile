@@ -34,7 +34,8 @@ function stringArray(value: unknown): value is string[] {
 
 function validProfile(value: unknown): boolean {
   if (value === null) return true;
-  if (!record(value) || (value.mode !== 'demo' && value.mode !== 'remote')) return false;
+  // Up to 1.1.0 the app had a demo, which was saved like a computer.
+  if (!record(value) || value.mode === 'demo') return false;
   const scopes = value.scopes;
   return (
     (value.protocolVersion === undefined || finiteNumber(value.protocolVersion)) &&

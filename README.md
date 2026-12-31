@@ -9,9 +9,9 @@ Little Monkey Mobile is the iOS/Android companion for a user-owned Little Monkey
 
 ## First connection
 
-1. In Little Monkey on the computer, open **Settings → Background agents → Remote handoff** and configure the host.
-2. Tick **chat** under **Mobile companion grants**, and what else the phone may do. Without this tick the phone can only watch runs. Name the workspace in which the chat works under **Allowed workspace IDs**: then answers appear while they are written, and actions can be allowed in the chat.
-3. Create the invitation and scan its code with the app.
+1. In Little Monkey on the computer, open **Settings → Background and remote → Remote handoff** and configure the host.
+2. Tick **chat** under **Mobile companion grants**, and what else the phone may do. Without this tick the phone can only watch runs. Above it, tick **approve** to allow actions from the phone, and **cancel** to stop an answer. Neither is ticked by default. Under **Allowed workspace IDs**, name the folder in which the chat works: then answers appear while they are written, and the actions they need appear in the chat. See [Workspace IDs](#workspace-ids).
+3. Choose **Create invitation**. The QR code appears below the button; scan it with the app. Little Monkey 1.14.0 and earlier ask you to save a file first. The phone does not need that file, so you can delete it.
 4. Once, create a task named `mobile-chat` on the computer. It decides which model answers, and has one parameter, `prompt`:
 
 ```yaml
@@ -28,6 +28,16 @@ params:
 
 If one of these is missing, the app says which.
 
+### Workspace IDs
+
+A workspace ID is not a name you choose. It is `workspace-` and the first 24 characters of the SHA-256 of the folder's full path. Use the folder that the `mobile-chat` task names under `workspace`. Versions after 1.14.0 fill it in with **Add folder**. For older ones, on Linux:
+
+```sh
+printf 'workspace-%s\n' "$(printf %s "$(realpath /path/to/your/folder)" | sha256sum | cut -c1-24)"
+```
+
+Little Monkey 1.14.0 and earlier drop the workspace IDs of an invitation. If an invitation names only workspaces, no code appears at all. With those versions, also enter something under **Allowed run IDs**, for example `phone`. The phone can then chat, but an answer appears only once it is complete, and actions have to be allowed on the computer.
+
 ## What the app does
 
 - **Chat.** Start chats and go on with them. An answer appears while the computer writes it, with the tools it uses. When a tool needs permission, you allow or deny it in the chat. You can stop an answer. The text of a file of up to 64 KB can go along with a message.
@@ -37,11 +47,9 @@ If one of these is missing, the app says which.
 - **Without the computer.** The last lists and chats, and every run and file that was opened, stay readable, and say from when they are. See [Reading without the node](#reading-without-the-node). What you send waits, and nothing in it runs by itself: when the computer is back, you send it. Approvals, cancellations and the emergency stop are never kept for later.
 - **Pairing** by scanning, pasting, or opening the code. See [Pairing and the pinned certificate](#pairing-and-the-pinned-certificate). The device secret is in SecureStore; persisted AsyncStorage data uses a versioned, validated envelope and rejects secret fields. Disconnecting works without the computer too, and says when it could not confirm the revocation.
 
-The app includes a demo, so that every screen can be used without a server.
-
 ## Pairing and the pinned certificate
 
-Little Monkey on the desktop shows the code under **Settings → Background agents → Remote handoff** once you create an invitation: as a QR code and as text to copy. It starts with `littlemonkey://pair/` and holds a version, the address and name of the node, a pairing handle, a token that works once, the SHA-256 of the node's certificate, and the time it expires. The invitation as JSON holds the certificate itself as well and is too large to scan; the app reads both.
+Little Monkey on the desktop shows the code under **Settings → Background and remote → Remote handoff** once you create an invitation: as a QR code and as text to copy. It starts with `littlemonkey://pair/` and holds a version, the address and name of the node, a pairing handle, a token that works once, the SHA-256 of the node's certificate, and the time it expires. The invitation as JSON holds the certificate itself as well and is too large to scan; the app reads both.
 
 - **The certificate comes over the connection.** The phone accepts it only if its SHA-256 is the one in the code. Any other certificate ends the TLS handshake, before the token or a signature is sent. The app compares the digest again when the answer arrives. The same check guards every later request.
 - **No authority is asked.** A node may have a certificate that its owner made. Its host name is not compared, and an expired certificate is refused.

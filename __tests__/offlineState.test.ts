@@ -1,5 +1,5 @@
 import type { AppSnapshot, QueueItem } from '../src/domain/types';
-import { createDemoProfile } from '../src/protocol/demoTransport';
+import { pairedProfile } from './support/node';
 import { RemoteNodeTransport } from '../src/protocol/remoteTransport';
 import { DeviceRevokedError, NodeUnreachableError } from '../src/protocol/transport';
 import type { HttpResponse } from '../src/protocol/http';
@@ -39,7 +39,7 @@ function bubble(id: string, delivery: 'sent' | 'queued') {
 
 function snapshot(extra: Partial<AppSnapshot> = {}): AppSnapshot {
   return {
-    profile: createDemoProfile(),
+    profile: pairedProfile(),
     sessions: [session],
     messages: { one: [bubble('old', 'sent')] },
     runs: [run],
@@ -135,7 +135,7 @@ describe('work that waits', () => {
 });
 
 describe('a phone that the node removed', () => {
-  const profile = { ...createDemoProfile(), mode: 'remote' as const, runnerUrl: 'https://node.example' };
+  const profile = { ...pairedProfile(), runnerUrl: 'https://node.example' };
   const answering = (response: HttpResponse | Error) =>
     new RemoteNodeTransport(profile, 's'.repeat(32), {
       pinningMode: 'native',

@@ -25,7 +25,6 @@ import {
   SavedCopy,
 } from '../domain/types';
 import { sha256Hex } from '../protocol/crypto';
-import { createDemoProfile, DemoNodeTransport } from '../protocol/demoTransport';
 import { PinnedHttpClient } from '../protocol/http';
 import { createHttpClient } from '../protocol/nativeHttp';
 import { acceptRemoteInvitation, RemoteApiError, RemoteNodeTransport } from '../protocol/remoteTransport';
@@ -75,7 +74,6 @@ const initialSnapshot: AppSnapshot = {
 type HttpClientFactory = (allowUnpinnedDevelopmentTransport: boolean) => PinnedHttpClient;
 
 interface AppActions {
-  pairDemo(): Promise<void>;
   pairRemote(input: {
     pairingCode: string;
     alias: string;
@@ -107,7 +105,6 @@ interface AppActions {
   clearQueue(): void;
   removeQueueItem(id: string): void;
   unpair(): Promise<{ remoteRevoked: boolean }>;
-  setDemoConnectivity(online: boolean): void;
   setNotificationPreference(
     preference: NodeProfile['notificationPreference'],
   ): Promise<PushRegistration | null>;
@@ -183,7 +180,6 @@ export function AppProvider({
   const refreshRef = useRef<{ running: Promise<void>; again: boolean } | null>(null);
   const transportRef = useRef<NodeTransport | null>(null);
   const syncingRef = useRef(false);
-  const forcedDemoOfflineRef = useRef(false);
   const localStore = useMemo(() => new LocalStore(), []);
   const vault = useMemo(() => new CredentialVault(), []);
   const offlineCache = useMemo(() => new OfflineCache(expoOfflineFiles), []);
@@ -196,7 +192,6 @@ export function AppProvider({
 
   const buildTransport = useCallback(
     async (profile: NodeProfile): Promise<NodeTransport> => {
-      if (profile.mode === 'demo') return new DemoNodeTransport();
       const secret = await vault.readDeviceSecret(profile.deviceId);
       if (!secret) throw new Error('Device credential is missing from secure storage. Pair again.');
       return new RemoteNodeTransport(
@@ -253,7 +248,7 @@ export function AppProvider({
   useEffect(() => {
     return NetInfo.addEventListener((network) => {
       const profile = snapshotRef.current.profile;
-      if (!profile || profile.mode === 'demo') return;
+      if (!profile) return;
       if (network.isConnected === false) {
         commit((current) =>
           goneOffline(current, current.queue.length > 0 ? 'Offline · queued work is held locally' : 'Offline'),
@@ -267,10 +262,6 @@ export function AppProvider({
     const profile = snapshotRef.current.profile;
     if (!transport || !profile) return;
     setError(null);
-    if (profile.mode === 'demo' && forcedDemoOfflineRef.current) {
-      commit((current) => goneOffline(current, 'The demo computer is offline'));
-      return;
-    }
     // Unpairing while a refresh is on its way must not bring the data back.
     const stillPaired = () => transportRef.current === transport;
     let reachable: boolean;
@@ -389,12 +380,10 @@ export function AppProvider({
       sync: { ...value.sync, state: 'syncing', message: 'Synchronizing queued work…' },
     }));
     try {
-      const reachable =
-        !(current.profile.mode === 'demo' && forcedDemoOfflineRef.current) &&
-        (await transport.checkHealth().catch((cause: unknown) => {
-          setError(normalizeError(cause));
-          return false;
-        }));
+      const reachable = await transport.checkHealth().catch((cause: unknown) => {
+        setError(normalizeError(cause));
+        return false;
+      });
       const result = await flushQueue(
         items,
         reachable,
@@ -473,19 +462,6 @@ export function AppProvider({
       network();
     };
   }, [loading, pairedDeviceId, refresh]);
-
-  const pairDemo = useCallback(async () => {
-    const profile = createDemoProfile();
-    await offlineCache.open(profile.deviceId).catch((cause) => setError(normalizeError(cause)));
-    transportRef.current = new DemoNodeTransport();
-    forcedDemoOfflineRef.current = false;
-    commit(() => ({
-      ...initialSnapshot,
-      profile,
-      sync: { reachability: 'online', state: 'idle', message: 'Demo node online' },
-    }));
-    await refresh();
-  }, [commit, offlineCache, refresh]);
 
   const pairRemote = useCallback(
     async (input: {
@@ -879,7 +855,7 @@ export function AppProvider({
 
   const unpair = useCallback(async () => {
     const current = snapshotRef.current;
-    let remoteRevoked = current.profile?.mode !== 'remote';
+    let remoteRevoked = !current.profile;
     const warnings: string[] = [];
     if (transportRef.current && current.sync.reachability === 'online') {
       try {
@@ -888,7 +864,7 @@ export function AppProvider({
       } catch (cause) {
         warnings.push(`The local credential was deleted, but the node did not confirm remote revocation (${normalizeError(cause)}). Revoke device ${current.profile?.deviceId ?? 'unknown'} from the node before treating it as removed.`);
       }
-    } else if (current.profile?.mode === 'remote') {
+    } else if (current.profile) {
       warnings.push(`The local credential was deleted while offline. Revoke device ${current.profile.deviceId} from the node before treating it as removed.`);
     }
     // First, so that nothing which is still on its way can be written again.
@@ -897,7 +873,7 @@ export function AppProvider({
     await offlineCache.close().catch((cause: unknown) => {
       warnings.push(`Saved copies could not be deleted (${normalizeError(cause)}). The app deletes them when it starts the next time.`);
     });
-    if (current.profile?.mode === 'remote') {
+    if (current.profile) {
       await vault.removeDeviceSecret(current.profile.deviceId);
     }
     await localStore.clear();
@@ -905,19 +881,6 @@ export function AppProvider({
     if (warnings.length > 0) setError(warnings.join(' '));
     return { remoteRevoked };
   }, [commit, localStore, offlineCache, vault]);
-
-  const setDemoConnectivity = useCallback(
-    (online: boolean) => {
-      if (snapshotRef.current.profile?.mode !== 'demo') return;
-      forcedDemoOfflineRef.current = !online;
-      if (!online) {
-        commit((current) => goneOffline(current, 'Demo node offline · work stays local'));
-        return;
-      }
-      void refresh().catch((cause) => setError(normalizeError(cause)));
-    },
-    [commit, refresh],
-  );
 
   const setNotificationPreference = useCallback(
     async (preference: NodeProfile['notificationPreference']) => {
@@ -937,7 +900,6 @@ export function AppProvider({
 
   const actions = useMemo<AppActions>(
     () => ({
-      pairDemo,
       pairRemote,
       refresh,
       sendMessage,
@@ -958,7 +920,6 @@ export function AppProvider({
       clearQueue,
       removeQueueItem,
       unpair,
-      setDemoConnectivity,
       setNotificationPreference,
     }),
     [
@@ -972,14 +933,12 @@ export function AppProvider({
       loadMessages,
       loadRunEvents,
       offlineUsage,
-      pairDemo,
       pairRemote,
       readReply,
       refresh,
       removeQueueItem,
       cancelRun,
       sendMessage,
-      setDemoConnectivity,
       setNotificationPreference,
       settleReply,
       syncNow,

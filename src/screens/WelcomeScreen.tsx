@@ -31,7 +31,7 @@ export function WelcomeScreen() {
   const [alias, setAlias] = useState('My computer');
   const [deviceName, setDeviceName] = useState(Device.deviceName ?? 'My phone');
   const [allowUnpinned, setAllowUnpinned] = useState(false);
-  const [busy, setBusy] = useState<'demo' | 'pair' | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
 
@@ -76,16 +76,16 @@ export function WelcomeScreen() {
     return () => subscription.remove();
   }, [code, pasting, scanning]);
 
-  async function attempt(name: 'demo' | 'pair', operation: () => Promise<void>, fallback: string) {
-    setBusy(name);
+  async function connect() {
+    setBusy(true);
     setError(null);
     clearError();
     try {
-      await operation();
+      await actions.pairRemote({ pairingCode: code, alias: alias.trim() || 'My computer', deviceName: deviceName.trim() || 'My phone', allowUnpinnedDevelopmentTransport: allowUnpinned });
     } catch (cause) {
-      setError(explain(cause, fallback));
+      setError(explain(cause, 'The computer was not connected.'));
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
 
@@ -127,12 +127,12 @@ export function WelcomeScreen() {
               {shownError ? <Notice tone="bad">{shownError}</Notice> : null}
               <View style={styles.buttons}>
                 <Button
-                  busy={busy === 'pair'}
+                  busy={busy}
                   disabled={!nativePinningAvailable && !allowUnpinned}
                   label="Connect"
-                  onPress={() => void attempt('pair', () => actions.pairRemote({ pairingCode: code, alias: alias.trim() || 'My computer', deviceName: deviceName.trim() || 'My phone', allowUnpinnedDevelopmentTransport: allowUnpinned }), 'The computer was not connected.')}
+                  onPress={() => void connect()}
                 />
-                <Button disabled={busy !== null} label="Use another code" onPress={() => { setCode(''); setError(null); }} tone="plain" />
+                <Button disabled={busy} label="Use another code" onPress={() => { setCode(''); setError(null); }} tone="plain" />
               </View>
             </>
           ) : (
@@ -142,7 +142,7 @@ export function WelcomeScreen() {
               <Text style={styles.text}>The model, your files and the tools stay there. This phone only shows the conversation, and asks you before something is changed.</Text>
               <View style={styles.how}>
                 <Text style={styles.label}>On the computer</Text>
-                <Text style={styles.text}>Open Little Monkey, then Settings, Background agents, Remote handoff. Tick “chat” under the mobile companion grants and create an invitation. It shows a code.</Text>
+                <Text style={styles.text}>Open Little Monkey, then Settings, Background and remote, Remote handoff. Tick “approve”, “cancel” and “chat”, then choose Create invitation. The code appears below that button.</Text>
               </View>
               {shownError ? <Notice tone="bad">{shownError}</Notice> : null}
               {pasting ? (
@@ -163,7 +163,6 @@ export function WelcomeScreen() {
               <View style={styles.buttons}>
                 <Button icon={QrCode} label="Scan the code" onPress={() => void scan()} />
                 {pasting ? null : <Button icon={ClipboardPaste} label="Paste the code" onPress={() => { setCode(''); setPasting(true); }} tone="secondary" />}
-                <Button busy={busy === 'demo'} label="Look around in the demo" onPress={() => void attempt('demo', actions.pairDemo, 'The demo did not open.')} tone="plain" />
               </View>
             </>
           )}

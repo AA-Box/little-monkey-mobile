@@ -78,10 +78,7 @@ export interface PairAcceptResponse {
   capabilities: DeviceCapability[];
 }
 
-export type ConnectionMode = 'demo' | 'remote';
-
 export interface NodeProfile {
-  mode: ConnectionMode;
   /** Absent in a pairing that was made when only version 1 existed. */
   protocolVersion?: number;
   alias: string;

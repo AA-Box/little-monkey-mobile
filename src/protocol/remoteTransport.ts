@@ -156,7 +156,6 @@ export async function acceptRemoteInvitation(
   }
   const accepted = readAcceptance(response, invitation);
   const profile: NodeProfile = {
-    mode: 'remote',
     protocolVersion: accepted.protocol_version,
     alias,
     runnerId: accepted.runner_id,
@@ -178,7 +177,6 @@ export async function acceptRemoteInvitation(
 }
 
 export class RemoteNodeTransport implements NodeTransport {
-  readonly mode = 'remote' as const;
   /** Settles when the last request that was asked for has its answer. */
   private last: Promise<unknown> = Promise.resolve();
   private sequence: number;

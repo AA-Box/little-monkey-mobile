@@ -14,7 +14,6 @@ import {
 } from '../domain/types';
 
 export interface NodeTransport {
-  readonly mode: 'demo' | 'remote';
   /** The number that the next request will carry, where requests have one. */
   readonly nextSequence?: number;
   checkHealth(): Promise<boolean>;

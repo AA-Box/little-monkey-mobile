@@ -7,7 +7,7 @@ const EXPLANATIONS: readonly (readonly [RegExp, string])[] = [
   ],
   [
     /kill switch is engaged/i,
-    'The emergency stop is on. Release it on the computer under Settings, Background agents, then try again.',
+    'The emergency stop is on. Release it on the computer under Settings, Background and remote, Service, then try again.',
   ],
   [
     /timestamp is outside the accepted window/i,

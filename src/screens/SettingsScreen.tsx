@@ -72,14 +72,12 @@ export function SettingsScreen({ navigation }: NativeStackScreenProps<RootStack,
 
   function confirmDisconnect() {
     Alert.alert(
-      profile.mode === 'demo' ? 'Leave the demo?' : `Disconnect from ${profile.alias}?`,
-      profile.mode === 'demo'
-        ? 'You can open it again at any time.'
-        : 'The computer forgets this phone, and everything that was read from it is deleted here. Your chats stay on the computer. To connect again you need a new code.',
+      `Disconnect from ${profile.alias}?`,
+      'The computer forgets this phone, and everything that was read from it is deleted here. Your chats stay on the computer. To connect again you need a new code.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: profile.mode === 'demo' ? 'Leave' : 'Disconnect',
+          text: 'Disconnect',
           style: 'destructive',
           onPress: () => void attempt('disconnect', actions.unpair, 'The phone was not disconnected.'),
         },
@@ -97,14 +95,7 @@ export function SettingsScreen({ navigation }: NativeStackScreenProps<RootStack,
             right={<Button busy={refreshing} label="Check" onPress={() => void actions.refresh()} tone="plain" />}
             title={reachability === 'online' ? 'Connected' : reachability === 'offline' ? 'Not connected' : 'Connecting'}
           />
-          {profile.mode === 'remote' ? <Row title="Address" value={profile.runnerUrl.replace('https://', '')} /> : null}
-          {profile.mode === 'demo' ? (
-            <Row
-              detail="Switch it off to see the app without a connection."
-              right={<Switch accessibilityLabel="Demo computer is on" onValueChange={actions.setDemoConnectivity} thumbColor="#FFFFFF" trackColor={switchColors} value={reachability === 'online'} />}
-              title="Demo computer"
-            />
-          ) : null}
+          <Row title="Address" value={profile.runnerUrl.replace('https://', '')} />
         </Group>
       </Section>
 
@@ -155,7 +146,7 @@ export function SettingsScreen({ navigation }: NativeStackScreenProps<RootStack,
           {security ? (
             <View style={styles.details}>
               <Detail label="Certificate of the computer (SHA-256)" value={profile.certificateSha256} />
-              <Detail label="Checked" value={nativePinningAvailable || profile.mode === 'demo' ? 'With every request' : 'No. This build cannot compare certificates.'} />
+              <Detail label="Checked" value={nativePinningAvailable ? 'With every request' : 'No. This build cannot compare certificates.'} />
               <Detail label="This phone" value={profile.deviceId} />
               <Detail label="Computer" value={`${profile.runnerId}, protocol ${profile.protocolVersion ?? 1}`} />
               <Detail label="Workspaces" value={profile.scopes.workspace_ids.join('\n') || 'None'} />
@@ -174,7 +165,7 @@ export function SettingsScreen({ navigation }: NativeStackScreenProps<RootStack,
         </Group>
       </Section>
 
-      <Button busy={busy === 'disconnect'} label={profile.mode === 'demo' ? 'Leave the demo' : 'Disconnect'} onPress={confirmDisconnect} tone="bad" />
+      <Button busy={busy === 'disconnect'} label="Disconnect" onPress={confirmDisconnect} tone="bad" />
     </Page>
   );
 }
