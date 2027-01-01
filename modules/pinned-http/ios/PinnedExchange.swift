@@ -6,6 +6,8 @@ import Security
 enum PinnedHttpError: LocalizedError {
   /// Another certificate answered than the pinned one.
   case pinMismatch
+  /// The pinned certificate answered, but it is not valid today.
+  case notValidToday
   case invalidRequest
   case timedOut
   case tooLarge
@@ -14,6 +16,7 @@ enum PinnedHttpError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .pinMismatch: return "The certificate is not the pinned one."
+    case .notValidToday: return "The certificate of the node has expired, or is not valid yet."
     case .invalidRequest: return "The request is not one that can be pinned."
     case .timedOut: return "The node did not answer in time."
     case .tooLarge: return "The answer is too large."
@@ -39,7 +42,8 @@ struct PinnedAnswer {
 /// refused too. The host name is not compared: only the holder of the matching
 /// private key can finish the handshake.
 ///
-/// Everything after `send` runs on `queue`.
+/// Everything after `send` runs on `queue`, also the timer that ends a silent
+/// exchange. So nothing there may wait for an answer of the system.
 final class PinnedExchange {
   private static let connectSeconds = 10.0
   private static let silenceSeconds = 30.0
@@ -110,8 +114,8 @@ final class PinnedExchange {
     sec_protocol_options_add_tls_application_protocol(security, "http/1.1")
     sec_protocol_options_set_verify_block(
       security,
-      { _, trust, complete in
-        complete(self.accepts(sec_trust_copy_ref(trust).takeRetainedValue()))
+      { metadata, trust, complete in
+        self.check(metadata, sec_trust_copy_ref(trust).takeRetainedValue(), complete)
       }, queue)
 
     let connection = NWConnection(host: host, port: port, using: NWParameters(tls: tls))
@@ -121,26 +125,42 @@ final class PinnedExchange {
     connection.start(queue: queue)
   }
 
-  private func accepts(_ trust: SecTrust) -> Bool {
-    guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else { return false }
+  /// The certificate comes from the handshake. `SecTrustCopyCertificateChain` has
+  /// it too, but evaluates the chain first. A service of the system does that, and
+  /// it was seen to take minutes.
+  private func check(
+    _ metadata: sec_protocol_metadata_t, _ trust: SecTrust, _ complete: @escaping sec_protocol_verify_complete_t
+  ) {
+    var chain: [SecCertificate] = []
+    _ = sec_protocol_metadata_access_peer_certificate_chain(metadata) {
+      chain.append(sec_certificate_copy_ref($0).takeRetainedValue())
+    }
+    guard let leaf = chain.first else { return complete(false) }
     let der = SecCertificateCopyData(leaf) as Data
     guard SHA256.hash(data: der).map({ String(format: "%02x", $0) }).joined() == pin else {
       refusal = PinnedHttpError.pinMismatch
-      return false
+      return complete(false)
     }
-    // The pinned certificate is its own authority here, so what is left for the
-    // system to look at is whether it is valid today.
+    // The pin vouches for the certificate, so what is left is whether it is valid
+    // today.
+    let answer = { (valid: Bool) in
+      if valid { self.certificate = der } else { self.refusal = PinnedHttpError.notValidToday }
+      complete(valid)
+    }
+    if #available(iOS 18.0, macOS 15.0, *) {
+      let now = Date()
+      guard let start = SecCertificateCopyNotValidBeforeDate(leaf) as Date?,
+        let end = SecCertificateCopyNotValidAfterDate(leaf) as Date?
+      else { return answer(false) }
+      return answer(start <= now && now <= end)
+    }
+    // Older systems only tell through their service, which may answer late.
     SecTrustSetPolicies(trust, SecPolicyCreateBasicX509())
     SecTrustSetAnchorCertificates(trust, [leaf] as CFArray)
     SecTrustSetAnchorCertificatesOnly(trust, true)
     SecTrustSetNetworkFetchAllowed(trust, false)
-    var problem: CFError?
-    guard SecTrustEvaluateWithError(trust, &problem) else {
-      refusal = problem
-      return false
-    }
-    certificate = der
-    return true
+    let asked = SecTrustEvaluateAsyncWithError(trust, queue) { _, valid, _ in answer(valid) }
+    if asked != errSecSuccess { complete(false) }
   }
 
   private func changed(to state: NWConnection.State) {
