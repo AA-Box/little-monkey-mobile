@@ -13,10 +13,16 @@ Notifications.setNotificationHandler({
   }),
 });
 
+async function askForPermission(): Promise<boolean> {
+  // In Expo 57, reading the settings on iOS blocks the queue that files and the
+  // keychain use as well, until iOS answers. That can take minutes. Asking does
+  // not block, and iOS shows the question only once.
+  if (Platform.OS !== 'ios' && (await Notifications.getPermissionsAsync()).granted) return true;
+  return (await Notifications.requestPermissionsAsync()).granted;
+}
+
 export async function configureLocalNotifications(): Promise<boolean> {
-  const existing = await Notifications.getPermissionsAsync();
-  const permission = existing.granted ? existing : await Notifications.requestPermissionsAsync();
-  if (!permission.granted) return false;
+  if (!(await askForPermission())) return false;
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('little-monkey-events', {
       name: 'Node activity',
