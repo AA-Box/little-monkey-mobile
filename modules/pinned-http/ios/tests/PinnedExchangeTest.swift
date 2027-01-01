@@ -85,6 +85,25 @@ struct PinnedExchangeTest {
     check(
       "a closed port is reported at once", isOtherFailure(nobody) && Date().timeIntervalSince(started) < 5, nobody)
 
+    // The service of the system that evaluates certificates, where it may be paused.
+    let service = (environment["TRUSTD"] ?? "").split(separator: " ").compactMap { pid_t($0) }
+    if !service.isEmpty {
+      service.forEach { kill($0, SIGSTOP) }
+      let wake = Task {
+        try await Task.sleep(nanoseconds: 20_000_000_000)
+        service.forEach { kill($0, SIGCONT) }
+      }
+      let asked = Date()
+      let during = await send(node + "/echo", pin: nodePin)
+      let seconds = Date().timeIntervalSince(asked)
+      wake.cancel()
+      service.forEach { kill($0, SIGCONT) }
+      check("a silent certificate service holds nothing up for longer than the limit", seconds < 14, during)
+      if environment["READS_DATES"] != nil {
+        check("the node answers without that service", (try? during.get())?.status == 200, during)
+      }
+    }
+
     print(failures == 0 ? "All passed." : "\(failures) failed.")
     exit(failures == 0 ? 0 : 1)
   }

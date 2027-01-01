@@ -1,8 +1,13 @@
 """Compiles the pinned connection of iOS on a Mac and tries it against two
-HTTPS servers: one with a valid certificate and one with an expired one."""
+HTTPS servers: one with a valid certificate and one with an expired one.
+
+On GitHub it also pauses the service of macOS that evaluates certificates, to
+see that a request still ends in time. It leaves that service alone elsewhere.
+"""
 
 import hashlib
 import os
+import signal
 import ssl
 import subprocess
 import sys
@@ -109,23 +114,49 @@ def serve(identity, folder):
     return f"https://127.0.0.1:{server.server_port}", hashlib.sha256(certificate).hexdigest()
 
 
+def certificate_service():
+    """The processes of this user that evaluate certificates."""
+    found = subprocess.run(["pgrep", "-U", str(os.getuid()), "-x", "trustd"], capture_output=True, text=True)
+    return found.stdout.split()
+
+
 def main():
     with tempfile.TemporaryDirectory() as folder:
         node_url, node_pin = serve(NODE, folder)
         expired_url, expired_pin = serve(EXPIRED, folder)
-        program = Path(folder) / "pinned-exchange-test"
-        sources = [HERE.parent / "HttpAnswer.swift", HERE.parent / "PinnedExchange.swift"]
-        sources.append(HERE / "PinnedExchangeTest.swift")
-        subprocess.run(
-            ["swiftc", "-swift-version", "5", "-parse-as-library", "-o", program, *sources], check=True
-        )
+        # An older system can not read the dates of a certificate itself. The copy
+        # with an unreachable version takes the way of such a system.
+        exchange = (HERE.parent / "PinnedExchange.swift").read_text()
+        older = exchange.replace("macOS 15.0", "macOS 99.0")
+        if older == exchange:
+            sys.exit("PinnedExchange.swift does not name macOS 15.0 any more.")
         addresses = {
             "NODE_URL": node_url,
             "NODE_PIN": node_pin,
             "EXPIRED_URL": expired_url,
             "EXPIRED_PIN": expired_pin,
         }
-        return subprocess.run([program], env={**os.environ, **addresses}, timeout=120).returncode
+        service = certificate_service() if os.environ.get("GITHUB_ACTIONS") else []
+        results = []
+        for name, source in {"this system": exchange, "older systems": older}.items():
+            own = Path(folder) / name.replace(" ", "-")
+            own.mkdir()
+            (own / "PinnedExchange.swift").write_text(source)
+            sources = [HERE.parent / "HttpAnswer.swift", own / "PinnedExchange.swift", HERE / "PinnedExchangeTest.swift"]
+            program = own / "test"
+            subprocess.run(
+                ["swiftc", "-swift-version", "5", "-parse-as-library", "-o", program, *sources], check=True
+            )
+            print(f"The way of {name}:", flush=True)
+            environment = {**os.environ, **addresses, "TRUSTD": " ".join(service)}
+            if source is exchange:
+                environment["READS_DATES"] = "yes"
+            try:
+                results.append(subprocess.run([program], env=environment, timeout=120).returncode)
+            finally:
+                for process in service:
+                    os.kill(int(process), signal.SIGCONT)
+        return max(map(abs, results))
 
 
 if __name__ == "__main__":
