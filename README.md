@@ -144,6 +144,7 @@ android/, ios/           Native projects (generated via `expo prebuild`; gitigno
 - Pairing grants are least-privilege and the client checks the required capability before queueing or executing an action.
 - Remote artifacts are accepted only when identity, declared size, base64 content, and SHA-256 digest all agree.
 - Work that was queued without the node stays visibly queued until you send it, and is sent only when reachability and policy checks pass.
+- The only host that the app contacts is the node its pairing code names; on Android, Google's ML Kit, which reads the QR code, also [reports device and usage data to Google](https://developers.google.com/ml-kit/android-data-disclosure), but no pictures.
 - There is no hosted Little Monkey relay. Use a user-owned LAN, VPN/Tailscale/ZeroTier route, SSH tunnel, or HTTPS endpoint.
 
 ## License

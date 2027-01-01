@@ -57,6 +57,12 @@ import { LocalStore } from '../storage/localStore';
 import { OfflineCache, OfflineUsage } from '../storage/offlineCache';
 import { expoOfflineFiles } from '../storage/offlineFiles';
 
+// On iOS the library would otherwise ask a server of Google every minute whether
+// the internet is there. The app needs only `isConnected`, which the phone itself
+// knows; `isInternetReachable` has no meaning on iOS with this. It stands here
+// because configuring the library later would end the listeners it already has.
+NetInfo.configure({ reachabilityShouldRun: () => false });
+
 const initialSnapshot: AppSnapshot = {
   profile: null,
   sessions: [],
