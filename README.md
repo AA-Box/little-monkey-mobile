@@ -96,6 +96,8 @@ npm run export:android
 
 Other scripts: `npm start` (Expo dev server), `npm run ios` / `npm run android` (build with the native module and run on a simulator/device), `npm run lint`, `npm run typecheck`, `npm test`, `npm run doctor` (`expo-doctor`).
 
+The iOS app is built with Xcode 27, on GitHub with the image `xcode-27`, because from April 2027 Apple refuses apps that were made with an older one. An app that was made with it starts on iOS 27 only if it uses the scenes of UIKit, which Expo SDK 57 does not do by itself ([Expo's guide](https://github.com/expo/fyi/blob/main/ios-scene-lifecycle.md#staying-on-sdk-57-with-xcode-27)). `plugins/withScenes.js` turns that on. It also keeps the app from starting a second time when iOS has taken its scene away in the background, which [Expo does not do yet](https://github.com/expo/expo/issues/55145). From SDK 58 on Expo always uses scenes; then remove the package `expo-build-properties`, and once Expo has fixed that, the plugin and `SceneDelegate.swift` too.
+
 ## Releasing
 
 The workflow `release.yml` looks at every change of `main`. When `version` in `app.json` has no release yet, it runs `npm run validate`, builds both apps, and signs the Android app and publishes it as a release with that version. So a new version number is what makes a release. Pull requests that change the workflow get a test APK instead, signed with a key that exists only for that run.
@@ -181,7 +183,7 @@ src/
   storage/               Secure credential vault, local store, offline cache, storage security policy
   ui/                    Shared components, insets, markdown, drawer, sheet
 modules/pinned-http/     Native HTTPS that accepts only the paired certificate (Kotlin, Swift)
-plugins/                 Change of the generated iOS project (no push entitlement)
+plugins/                 Changes of the generated iOS project (no push entitlement, scenes)
 __tests__/               Chat, requests, pairing, storage, and sync engine tests
 android/, ios/           Native projects (generated via `expo prebuild`; gitignored)
 ```
